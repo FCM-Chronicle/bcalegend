@@ -23,11 +23,15 @@ export class SoccerBall {
   lastKickWasShot = false;
   kickCooldown = 0;
   dribbleSoundCooldown = 0;
+  dribbleTouchTimer = 0;
+  dribbleFootSide: 1 | -1 = 1;
   inControl = false;
 
   private readonly tmpAxis = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly up = new THREE.Vector3(0, 1, 0);
+  private readonly prevVisualPos = new THREE.Vector3(0, BALL.RADIUS, 0);
+  private hasPrevVisualPos = false;
   private readonly trailMeshes: Array<{ mesh: THREE.Mesh; life: number }> = [];
   private readonly trailGeo = new THREE.SphereGeometry(BALL.RADIUS * 0.42, 8, 8);
   private trailAccum = 0;
@@ -98,10 +102,14 @@ export class SoccerBall {
     this.vel.set(0, 0, 0);
     this.spin.set(0, 0, 0);
     this.kickCooldown = 0;
+    this.dribbleTouchTimer = 0;
+    this.dribbleFootSide = 1;
     this.lastKickWasShot = false;
     this.lastKickSpeed = 0;
     this.lastKickOrigin.set(x, BALL.RADIUS, z);
     this.mesh.quaternion.identity();
+    this.prevVisualPos.set(x, BALL.RADIUS, z);
+    this.hasPrevVisualPos = true;
     for (const t of this.trailMeshes) {
       t.life = 0;
       t.mesh.visible = false;
@@ -136,18 +144,41 @@ export class SoccerBall {
   syncVisuals(dt: number, elapsedCanKick: boolean, isCharging: boolean): void {
     this.mesh.position.copy(this.pos);
 
-    // Update rolling rotation based on horizontal velocity + active spin
-    const hSpeed = Math.hypot(this.vel.x, this.vel.z);
-    if (dt > 0 && hSpeed > 0.05) {
-      this.tmpAxis.set(this.vel.z, 0, -this.vel.x).normalize();
-      const angle = (hSpeed * dt) / BALL.RADIUS;
+    // Roll ball realistically from ACTUAL displacement (works in live play, dribble, AND slow-mo replay!)
+    if (!this.hasPrevVisualPos) {
+      this.prevVisualPos.copy(this.pos);
+      this.hasPrevVisualPos = true;
+    }
+    const mdx = this.pos.x - this.prevVisualPos.x;
+    const mdz = this.pos.z - this.prevVisualPos.z;
+    const moveXZ = Math.hypot(mdx, mdz);
+    if (moveXZ > 0.0015 && moveXZ < 2.5) {
+      this.tmpAxis.set(mdz, 0, -mdx).normalize();
+      const angle = moveXZ / BALL.RADIUS;
       this.tmpQuat.setFromAxisAngle(this.tmpAxis, angle);
       this.mesh.quaternion.premultiply(this.tmpQuat);
+    } else if (dt > 0) {
+      const hSpeed = Math.hypot(this.vel.x, this.vel.z);
+      if (hSpeed > 0.05) {
+        this.tmpAxis.set(this.vel.z, 0, -this.vel.x).normalize();
+        this.tmpQuat.setFromAxisAngle(this.tmpAxis, (hSpeed * dt) / BALL.RADIUS);
+        this.mesh.quaternion.premultiply(this.tmpQuat);
+      }
     }
+    // Apply full 3D Magnus / topspin / backspin rotation while airborne
     if (dt > 0 && Math.abs(this.spin.y) > 0.1) {
       this.tmpQuat.setFromAxisAngle(this.up, this.spin.y * dt);
       this.mesh.quaternion.premultiply(this.tmpQuat);
     }
+    if (dt > 0 && this.pos.y > BALL.RADIUS + 0.06) {
+      const airSpin = Math.hypot(this.spin.x, this.spin.z);
+      if (airSpin > 0.25) {
+        this.tmpAxis.set(this.spin.x, 0, this.spin.z).normalize();
+        this.tmpQuat.setFromAxisAngle(this.tmpAxis, airSpin * dt * 0.65);
+        this.mesh.quaternion.premultiply(this.tmpQuat);
+      }
+    }
+    this.prevVisualPos.copy(this.pos);
 
     // Spawn luminous trail dots on high-speed shots & curved finesse shots!
     if (dt > 0) {

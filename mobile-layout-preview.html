@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>bcalegend 모바일 레이아웃 미리보기</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #0b1220;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 16px;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      font-size: 13px;
+    }
+    .toolbar button {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      border-radius: 999px;
+      padding: 6px 14px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .toolbar button.active {
+      background: #7c3aed;
+      border-color: #c4b5fd;
+      color: #fff;
+    }
+    .phone {
+      position: relative;
+      width: min(844px, 100vw - 32px);
+      aspect-ratio: 844 / 390;
+      border-radius: 26px;
+      overflow: hidden;
+      border: 3px solid #334155;
+      background:
+        radial-gradient(circle at 50% 40%, rgba(255,255,255,0.08), transparent 60%),
+        repeating-linear-gradient(90deg, #1b5e34 0 56px, #195630 56px 112px);
+      box-shadow: 0 20px 60px rgba(0,0,0,0.55);
+    }
+    .pitch-line {
+      position: absolute;
+      inset: 14px;
+      border: 2px solid rgba(255,255,255,0.28);
+      border-radius: 6px;
+      pointer-events: none;
+    }
+    .pitch-center {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 96px;
+      height: 96px;
+      border: 2px solid rgba(255,255,255,0.25);
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .action-log {
+      position: absolute;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(10, 16, 28, 0.78);
+      border: 1px solid rgba(255,255,255,0.2);
+      color: #f8fafc;
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+
+    /* Left joystick */
+    .stick-base {
+      position: absolute;
+      left: 24px;
+      bottom: 24px;
+      width: 210px;
+      height: 210px;
+      opacity: 0.55;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,255,255,0.06), rgba(0,0,0,0.22));
+      border: 2px solid rgba(255,255,255,0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .stick-knob {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.35);
+      border: 2px solid rgba(255,255,255,0.75);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Right arc buttons (matching src/style.css) */
+    .touch-btn {
+      position: absolute;
+      border-radius: 50%;
+      border: 2px solid rgba(255,255,255,0.55);
+      color: #fff;
+      font-weight: 800;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      cursor: pointer;
+      touch-action: none;
+      line-height: 1.15;
+      text-shadow: 0 1px 4px rgba(0,0,0,0.6);
+      transition: transform 0.08s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+    }
+    .touch-btn small {
+      font-size: 9px;
+      font-weight: 600;
+      opacity: 0.9;
+    }
+
+    .btn-shoot {
+      right: 112px;
+      bottom: 158px;
+      width: 108px;
+      height: 108px;
+      opacity: 0.58;
+      font-size: 15px;
+      background: radial-gradient(circle at 35% 28%, rgba(72, 239, 157, 0.55), rgba(14, 118, 72, 0.85) 75%);
+      border-color: rgba(154, 255, 206, 0.92);
+      box-shadow: 0 0 22px rgba(56, 239, 157, 0.45);
+    }
+    .btn-skill {
+      right: 164px;
+      bottom: 52px;
+      width: 92px;
+      height: 92px;
+      opacity: 0.58;
+      font-size: 14px;
+      background: radial-gradient(circle at 35% 28%, rgba(188, 128, 255, 0.48), rgba(62, 26, 108, 0.82) 72%);
+      border-color: rgba(208, 164, 255, 0.9);
+      box-shadow: 0 0 18px rgba(154, 86, 255, 0.42);
+      z-index: 10;
+    }
+    .btn-skill.swiping {
+      background: radial-gradient(circle at 35% 28%, rgba(226, 186, 255, 0.92), rgba(118, 48, 204, 0.92) 72%);
+      border-color: #f1dcff;
+      box-shadow: 0 0 26px rgba(184, 114, 255, 0.78);
+    }
+    .btn-tackle {
+      right: 22px;
+      bottom: 114px;
+      width: 56px;
+      height: 56px;
+      font-size: 12px;
+      background: radial-gradient(circle at 35% 28%, rgba(255, 108, 118, 0.42), rgba(76, 22, 28, 0.72) 72%);
+      border-color: rgba(255, 128, 138, 0.72);
+    }
+    .btn-sprint {
+      right: 28px;
+      bottom: 24px;
+      width: 94px;
+      height: 94px;
+      opacity: 0.58;
+      font-size: 15px;
+      background: radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.28), rgba(20, 30, 42, 0.68) 72%);
+      border-color: rgba(255, 255, 255, 0.58);
+    }
+    .btn-run {
+      right: 174px;
+      bottom: 12px;
+      width: 50px;
+      height: 50px;
+      font-size: 11px;
+      background: radial-gradient(circle at 35% 28%, rgba(255, 198, 72, 0.45), rgba(118, 72, 12, 0.78) 72%);
+      border-color: rgba(255, 222, 120, 0.85);
+    }
+
+    /* Mode emphasis */
+    .phone.mode-defense .btn-skill { opacity: 0.42; }
+    .phone.mode-defense .btn-shoot {
+      background: radial-gradient(circle at 35% 28%, rgba(255, 92, 102, 0.72), rgba(146, 26, 38, 0.9) 75%);
+      border-color: rgba(255, 146, 154, 0.98);
+      box-shadow: 0 0 24px rgba(255, 76, 92, 0.65);
+    }
+
+    /* 8-way Skill Wheel (always visible so directions are clear) */
+    .skill-wheel {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.78;
+      transform: scale(0.95);
+      transition: opacity 0.14s ease, transform 0.14s ease;
+    }
+    .skill-wheel.open { opacity: 1; transform: scale(1.04); }
+    .sk-node {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 800;
+      white-space: nowrap;
+      color: rgba(248, 240, 255, 0.96);
+      background: rgba(26, 10, 48, 0.9);
+      border: 1px solid rgba(208, 164, 255, 0.65);
+      transform: translate(-50%, -50%);
+    }
+    .sk-node.active {
+      background: rgba(228, 192, 255, 0.98);
+      color: #210844;
+      border-color: #fff;
+      box-shadow: 0 0 12px rgba(210, 140, 255, 0.95);
+    }
+    .sk-n  { transform: translate(-50%, calc(-50% - 66px)); }
+    .sk-ne { transform: translate(calc(-50% + 50px), calc(-50% - 50px)); }
+    .sk-e  { transform: translate(calc(-50% + 70px), -50%); }
+    .sk-se { transform: translate(calc(-50% + 50px), calc(-50% + 50px)); }
+    .sk-s  { transform: translate(-50%, calc(-50% + 66px)); }
+    .sk-sw { transform: translate(calc(-50% - 50px), calc(-50% + 50px)); }
+    .sk-w  { transform: translate(calc(-50% - 70px), -50%); }
+    .sk-nw { transform: translate(calc(-50% - 50px), calc(-50% - 50px)); }
+
+    .hint {
+      font-size: 12px;
+      color: #94a3b8;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span>상태 전환:</span>
+    <button class="active" data-mode="mode-attack">공격 (공 보유)</button>
+    <button data-mode="mode-teammate">공 없음 (팀원 보유)</button>
+    <button data-mode="mode-defense">수비 (상대 보유)</button>
+  </div>
+
+  <div id="phone" class="phone mode-attack">
+    <div class="pitch-line"></div>
+    <div class="pitch-center"></div>
+    <div id="log" class="action-log">버튼을 누르거나 스와이프해 보세요</div>
+
+    <div class="stick-base">
+      <div class="stick-knob">이동</div>
+    </div>
+
+    <button id="btn-skill" class="touch-btn btn-skill" type="button">
+      <div id="skill-wheel" class="skill-wheel">
+        <span class="sk-node sk-n">레인보우</span>
+        <span class="sk-node sk-ne">룰렛</span>
+        <span class="sk-node sk-e">플립플랩</span>
+        <span class="sk-node sk-se">촙</span>
+        <span class="sk-node sk-s">치달</span>
+        <span class="sk-node sk-sw">촙</span>
+        <span class="sk-node sk-w">크로케타</span>
+        <span class="sk-node sk-nw">헛다리</span>
+      </div>
+      <span id="skill-main">개인기</span>
+      <small id="skill-sub">룰렛</small>
+    </button>
+
+    <button id="btn-sprint" class="touch-btn btn-sprint" type="button">질주</button>
+
+    <button id="btn-shoot" class="touch-btn btn-shoot" type="button">
+      <span id="shoot-main">슛 / 패스</span>
+      <small id="shoot-sub">▲ 공중 · ▼ 침투</small>
+    </button>
+  </div>
+
+  <p class="hint">
+    개인기 버튼: 누른 채 8방향으로 스와이프 / 슛·패스 버튼: ▲ 공중 · ▼ 침투 요청 · 공 없을 때 탭 = 패스 요청
+  </p>
+
+  <script>
+    const phone = document.getElementById('phone');
+    const logEl = document.getElementById('log');
+    const shootMain = document.getElementById('shoot-main');
+    const shootSub = document.getElementById('shoot-sub');
+    const show = (msg) => { logEl.textContent = msg; };
+
+    document.querySelectorAll('.toolbar button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.toolbar button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        phone.className = 'phone ' + btn.dataset.mode;
+        if (btn.dataset.mode === 'mode-teammate') {
+          shootMain.textContent = '패스 요청';
+          shootSub.textContent = '▼ 침투';
+        } else if (btn.dataset.mode === 'mode-defense') {
+          shootMain.textContent = '태클';
+          shootSub.textContent = '수비';
+        } else {
+          shootMain.textContent = '슛 / 패스';
+          shootSub.textContent = '▲ 공중 · ▼ 침투';
+        }
+      });
+    });
+
+    // 8-way Skill button preview
+    const skillBtn = document.getElementById('btn-skill');
+    const skillWheel = document.getElementById('skill-wheel');
+    const skillMain = document.getElementById('skill-main');
+    const skillSub = document.getElementById('skill-sub');
+    const sectors = [
+      { cls: 'sk-e', name: '플립플랩 ▶', sub: '탈압박' },
+      { cls: 'sk-se', name: '↘ 호날두 촙', sub: '컷인' },
+      { cls: 'sk-s', name: '▼ 치달', sub: '부스트' },
+      { cls: 'sk-sw', name: '↙ 호날두 촙', sub: '컷인' },
+      { cls: 'sk-w', name: '◀ 크로케타', sub: '돌파' },
+      { cls: 'sk-nw', name: '↖ 헛다리', sub: '페인트' },
+      { cls: 'sk-n', name: '▲ 레인보우', sub: '플릭' },
+      { cls: 'sk-ne', name: '↗ 룰렛', sub: '턴' },
+    ];
+    let sId = null, sx = 0, sy = 0, chosen = '룰렛';
+    const highlight = (cls) => {
+      skillWheel.querySelectorAll('.sk-node').forEach(n => n.classList.toggle('active', cls && n.classList.contains(cls)));
+    };
+    skillBtn.addEventListener('pointerdown', (e) => {
+      sId = e.pointerId; sx = e.clientX; sy = e.clientY; chosen = '룰렛';
+      skillBtn.setPointerCapture(e.pointerId);
+      skillWheel.classList.add('open');
+      skillBtn.classList.add('swiping');
+    });
+    skillBtn.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== sId) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      skillBtn.style.transform = `translate(${Math.max(-22, Math.min(22, dx * 0.5))}px, ${Math.max(-22, Math.min(22, dy * 0.5))}px) scale(0.95)`;
+      if (Math.hypot(dx, dy) < 16) {
+        chosen = '룰렛'; highlight(null);
+        skillMain.textContent = '개인기'; skillSub.textContent = '룰렛';
+      } else {
+        let deg = Math.atan2(dy, dx) * 180 / Math.PI;
+        if (deg < 0) deg += 360;
+        const sec = sectors[Math.round(deg / 45) % 8];
+        chosen = sec.name; highlight(sec.cls);
+        skillMain.textContent = sec.name; skillSub.textContent = sec.sub;
+      }
+    });
+    const endSkill = () => {
+      if (sId === null) return;
+      sId = null;
+      skillWheel.classList.remove('open');
+      skillBtn.classList.remove('swiping');
+      skillBtn.style.transform = '';
+      highlight(null);
+      skillMain.textContent = '개인기'; skillSub.textContent = '룰렛';
+      show(`개인기 실행: ${chosen}`);
+    };
+    skillBtn.addEventListener('pointerup', endSkill);
+    skillBtn.addEventListener('pointercancel', endSkill);
+
+    // Shoot / Pass button preview
+    const shootBtn = document.getElementById('btn-shoot');
+    let shId = null, shx = 0, shy = 0, shAction = 'tap';
+    shootBtn.addEventListener('pointerdown', (e) => {
+      shId = e.pointerId; shx = e.clientX; shy = e.clientY; shAction = 'tap';
+      shootBtn.setPointerCapture(e.pointerId);
+    });
+    shootBtn.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== shId) return;
+      const dx = e.clientX - shx, dy = e.clientY - shy;
+      shootBtn.style.transform = `translate(${Math.max(-28, Math.min(28, dx * 0.6))}px, ${Math.max(-26, Math.min(26, dy * 0.55))}px) scale(0.95)`;
+      if (dy < -18) { shAction = 'loft'; shootMain.textContent = '▲ 공중 패스'; }
+      else if (dy > 20) { shAction = 'run'; shootMain.textContent = '▼ 침투 요청'; }
+      else if (dx < -12) { shAction = 'curlL'; shootMain.textContent = '◀ 왼감차'; }
+      else if (dx > 12) { shAction = 'curlR'; shootMain.textContent = '오른감차 ▶'; }
+      else { shAction = 'tap'; }
+    });
+    const endShoot = () => {
+      if (shId === null) return;
+      shId = null;
+      shootBtn.style.transform = '';
+      if (shAction === 'run') show('▼ 침투 요청 실행');
+      else if (shAction === 'loft') show('▲ 공중 패스 실행');
+      else if (shAction === 'curlL') show('◀ 왼감차 실행');
+      else if (shAction === 'curlR') show('오른감차 ▶ 실행');
+      else if (phone.classList.contains('mode-defense')) show('태클 실행 (수비 시 슛·패스 버튼)');
+      else if (!phone.classList.contains('mode-attack')) show('패스 요청 실행 (공 없을 때 탭)');
+      else show('슛 / 패스 실행');
+      const activeMode = document.querySelector('.toolbar button.active').dataset.mode;
+      if (activeMode === 'mode-teammate') { shootMain.textContent = '패스 요청'; shootSub.textContent = '▼ 침투'; }
+      else if (activeMode === 'mode-defense') { shootMain.textContent = '태클'; shootSub.textContent = '수비'; }
+      else { shootMain.textContent = '슛 / 패스'; shootSub.textContent = '▲ 공중 · ▼ 침투'; }
+    };
+    shootBtn.addEventListener('pointerup', endShoot);
+    shootBtn.addEventListener('pointercancel', endShoot);
+
+    document.getElementById('btn-sprint').addEventListener('click', () => show('질주 (홀드)'));
+  </script>
+</body>
+</html>

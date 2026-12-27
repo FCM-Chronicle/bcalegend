@@ -48,6 +48,7 @@ export interface ScorerEntry {
 
 export interface SeasonArchiveEntry {
   season: number;
+  age?: number;
   league: string;
   clubId: string;
   clubName: string;
@@ -60,10 +61,13 @@ export interface SeasonArchiveEntry {
   avgRating: number;
   topScorerWon: boolean;
   trophies: string[];
+  promotedTo?: string;
+  relegatedTo?: string;
 }
 
 export interface SeasonSummary {
   season: number;
+  age?: number;
   leagueName: string;
   clubName: string;
   rank: number;
@@ -72,9 +76,15 @@ export interface SeasonSummary {
   l: number;
   pts: number;
   userGoals: number;
+  userAssists: number;
   avgRating: number;
   wonTitle: boolean;
   wonGoldenBoot: boolean;
+  wonAssistKing: boolean;
+  promotedTo?: string;
+  relegatedTo?: string;
+  promotedClubNames?: string[];
+  relegatedClubNames?: string[];
   spBonus: number;
   prizeK: number;
   liveMatches: number;
@@ -84,6 +94,7 @@ export interface SeasonSummary {
 
 export interface CareerState {
   season: number;
+  age: number;
   league: string;
   round: number; // 1..totalRounds (upcoming round; totalRounds + 1 = season finished)
   totalRounds: number;
@@ -93,6 +104,11 @@ export interface CareerState {
   wageK: number; // weekly wage in €K
   cashK: number; // cumulative personal funds in €K
   coachCampsUsed: number; // per-season cap (2)
+  trainingSessionsLeft: number; // per-round training cap (2)
+  ownedItems: string[]; // permanent gear, agent, and asset IDs
+  extraTrainingsBought: number; // per-round cap (3)
+  recoveryBuffActive: boolean; // consumed on next match (+35% XP & best form)
+  skillSessionsUsed: number; // per-season cap (2)
   matchesPlayed: number;
   seasonMatchesPlayed: number;
   liveSeasonMatches: number; // real played league matches this season
@@ -101,6 +117,8 @@ export interface CareerState {
   losses: number;
   seasonGoals: number;
   careerGoals: number;
+  seasonAssists: number;
+  careerAssists: number;
   bestRating: number;
   ratingSum: number;
   ratingCount: number;
@@ -113,11 +131,65 @@ export interface CareerState {
   table: Record<string, TableRow>;
   fixtures: LeagueFixture[];
   scorers: ScorerEntry[];
+  assisters: ScorerEntry[];
   recentResults: RecentMatchLog[];
   history: SeasonArchiveEntry[];
   rejectedClubIds: string[];
   lastTransferWindowTag: string;
   pendingSeasonSummary: SeasonSummary | null;
+  /** Tracks clubs promoted/relegated across pyramid tiers (clubId -> activeLeagueName) */
+  leagueOverrides?: Record<string, string>;
+  /** Once-per-season self-pitch (역오퍼) tracking */
+  counterOfferUsedSeason?: number;
+  /** Once-per-season loyalty contract renewal (재계약) tracking */
+  contractRenewedSeason?: number;
+  /** Clubs that genuinely sent you an incoming offer for the current transfer window */
+  incomingOfferIds?: string[];
+  incomingOffersTag?: string;
+}
+
+/** Linked league pyramid pairs supporting automatic end-of-season promotion & relegation */
+export const LEAGUE_PYRAMID_LINKS: ReadonlyArray<{
+  upper: string;
+  lower: string;
+  slots: number;
+}> = [
+  // England (4-tier pyramid)
+  { upper: 'Premier League', lower: 'EFL Championship', slots: 3 },
+  { upper: 'EFL Championship', lower: 'EFL League One', slots: 3 },
+  { upper: 'EFL League One', lower: 'EFL League Two', slots: 3 },
+  // Spain (2-tier)
+  { upper: 'LALIGA EA SPORTS', lower: 'LALIGA HYPERMOTION', slots: 3 },
+  // Germany (3-tier)
+  { upper: 'Bundesliga', lower: 'Bundesliga 2', slots: 3 },
+  { upper: 'Bundesliga 2', lower: '3. Liga', slots: 3 },
+  // Italy (2-tier)
+  { upper: 'Serie A Enilive', lower: 'Serie BKT', slots: 3 },
+  // France (2-tier)
+  { upper: "Ligue 1 McDonald's", lower: 'Ligue 2 BKT', slots: 3 },
+];
+
+export function getActiveLeagueForClub(state: CareerState, clubId: string): string {
+  return state.leagueOverrides?.[clubId] ?? getClubById(clubId).league;
+}
+
+export function getLeagueClubsForState(state: CareerState, league: string): RealClub[] {
+  return ALL_CLUBS
+    .filter((c) => getActiveLeagueForClub(state, c.id) === league)
+    .sort((a, b) => b.ovr - a.ovr || a.displayName.localeCompare(b.displayName, 'ko'));
+}
+
+export function getPromotionRelegationInfo(league: string): {
+  promoteTo?: { league: string; slots: number };
+  relegateTo?: { league: string; slots: number };
+} {
+  let promoteTo: { league: string; slots: number } | undefined;
+  let relegateTo: { league: string; slots: number } | undefined;
+  for (const link of LEAGUE_PYRAMID_LINKS) {
+    if (link.lower === league) promoteTo = { league: link.upper, slots: link.slots };
+    if (link.upper === league) relegateTo = { league: link.lower, slots: link.slots };
+  }
+  return { promoteTo, relegateTo };
 }
 
 export interface TransferRequirement {
@@ -162,8 +234,169 @@ export interface TransferAttemptResult {
 
 export const TOTAL_SEASON_ROUNDS = 11;
 export const MAX_COACH_CAMPS_PER_SEASON = 2;
+export const MAX_TRAININGS_PER_ROUND = 2;
+export const MAX_EXTRA_TRAININGS_PER_ROUND = 3;
+export const MAX_SKILL_SESSIONS_PER_SEASON = 2;
 const CAREER_STORAGE_KEY = 'soccer3d_career_state_v4';
 const LEGACY_STORAGE_KEY = 'soccer3d_career_state_v3';
+
+export type ShopCategory = 'gear' | 'agent' | 'asset';
+
+export interface ShopItemDef {
+  id: string;
+  category: ShopCategory;
+  name: string;
+  costK: number;
+  summary: string;
+  bootColor?: number;
+  bootCss?: string;
+  xpBonusPct?: number;
+  wageBonusPct?: number;
+  marketValueBonusPct?: number;
+  transferChanceBonus?: number;
+  seasonSpBonus?: number;
+}
+
+export const SHOP_ITEMS: ShopItemDef[] = [
+  // Gear (3D boot color skins + passive bonuses)
+  {
+    id: 'boot_carbon_lime',
+    category: 'gear',
+    name: '카본 스피드 프로',
+    costK: 150,
+    summary: '네온 라임 축구화 · XP 획득 +6%',
+    bootColor: 0xc4ff2c,
+    bootCss: '#c4ff2c',
+    xpBonusPct: 6,
+  },
+  {
+    id: 'boot_elec_blue',
+    category: 'gear',
+    name: '일렉 블루 테크',
+    costK: 280,
+    summary: '일렉 블루 축구화 · XP 획득 +9%',
+    bootColor: 0x2d8cff,
+    bootCss: '#2d8cff',
+    xpBonusPct: 9,
+  },
+  {
+    id: 'boot_golden_striker',
+    category: 'gear',
+    name: '골든 스트라이커',
+    costK: 420,
+    summary: '골드 축구화 · XP +12% · 경기 수당 +8%',
+    bootColor: 0xffd147,
+    bootCss: '#ffd147',
+    xpBonusPct: 12,
+    wageBonusPct: 8,
+  },
+  {
+    id: 'boot_crystal_white',
+    category: 'gear',
+    name: '크리스탈 리미티드',
+    costK: 650,
+    summary: '화이트 축구화 · XP +15% · 수당 +12%',
+    bootColor: 0xf4f7f2,
+    bootCss: '#f4f7f2',
+    xpBonusPct: 15,
+    wageBonusPct: 12,
+  },
+  // Agent & PR
+  {
+    id: 'agent_pro',
+    category: 'agent',
+    name: '전문 에이전트 계약',
+    costK: 250,
+    summary: '이적 협상 성공률 +12% · 주급 수당 +10%',
+    transferChanceBonus: 12,
+    wageBonusPct: 10,
+  },
+  {
+    id: 'pr_sponsor',
+    category: 'agent',
+    name: '개인 PR · 스폰서십',
+    costK: 500,
+    summary: '매 경기 수당 +25% · 시장가치 +8%',
+    wageBonusPct: 25,
+    marketValueBonusPct: 8,
+  },
+  // Lifestyle & Long-term Assets
+  {
+    id: 'asset_penthouse',
+    category: 'asset',
+    name: '도심 펜트하우스',
+    costK: 900,
+    summary: 'XP 획득 +10% · 시장가치 +6%',
+    xpBonusPct: 10,
+    marketValueBonusPct: 6,
+  },
+  {
+    id: 'asset_hypercar',
+    category: 'asset',
+    name: '하이퍼카 컬렉션',
+    costK: 1800,
+    summary: '시장가치 +12% · 이적 성공률 +8% · XP +5%',
+    xpBonusPct: 5,
+    marketValueBonusPct: 12,
+    transferChanceBonus: 8,
+  },
+  {
+    id: 'asset_academy',
+    category: 'asset',
+    name: '전용 트레이닝 아카데미',
+    costK: 3500,
+    summary: '시즌 시작 +1 SP · XP +20% · 수당 +15%',
+    xpBonusPct: 20,
+    wageBonusPct: 15,
+    seasonSpBonus: 1,
+  },
+];
+
+export interface OwnedItemBonuses {
+  xpMult: number;
+  wageMult: number;
+  marketValueMult: number;
+  transferChanceBonus: number;
+  seasonSpBonus: number;
+}
+
+export function getOwnedItemBonuses(state: CareerState): OwnedItemBonuses {
+  const owned = new Set(state.ownedItems ?? []);
+  let xpPct = 0;
+  let wagePct = 0;
+  let mvPct = 0;
+  let transferChanceBonus = 0;
+  let seasonSpBonus = 0;
+
+  for (const item of SHOP_ITEMS) {
+    if (!owned.has(item.id)) continue;
+    xpPct += item.xpBonusPct ?? 0;
+    wagePct += item.wageBonusPct ?? 0;
+    mvPct += item.marketValueBonusPct ?? 0;
+    transferChanceBonus += item.transferChanceBonus ?? 0;
+    seasonSpBonus += item.seasonSpBonus ?? 0;
+  }
+
+  return {
+    xpMult: 1 + xpPct / 100,
+    wageMult: 1 + wagePct / 100,
+    marketValueMult: 1 + mvPct / 100,
+    transferChanceBonus,
+    seasonSpBonus,
+  };
+}
+
+export function getExtraTrainingCostK(boughtThisRound: number): number {
+  return 35 + Math.max(0, boughtThisRound) * 20;
+}
+
+export function getRecoveryCareCostK(): number {
+  return 45;
+}
+
+export function getSkillSessionCostK(usedThisSeason: number): number {
+  return usedThisSeason === 0 ? 320 : 520;
+}
 
 /** Tiered SP cost per +1 stat upgrade — late-game stats truly feel earned! */
 export function getStatUpgradeCost(currentVal: number): number {
@@ -249,13 +482,45 @@ function seedLeagueScorers(leagueClubs: RealClub[], userClubId: string, userName
   return list;
 }
 
-/** Smooth Transfermarkt-style curve with ZERO cliff and ZERO season-reset drop */
+export const STARTING_PLAYER_AGE = 18;
+
+export function getAgePhaseInfo(age: number): { label: string; xpMult: number; isDeclining: boolean } {
+  if (age <= 21) return { label: '유망주', xpMult: 1.2, isDeclining: false };
+  if (age <= 25) return { label: '성장기', xpMult: 1.1, isDeclining: false };
+  if (age <= 29) return { label: '전성기', xpMult: 1.0, isDeclining: false };
+  if (age <= 32) return { label: '베테랑', xpMult: 0.9, isDeclining: age >= 32 };
+  return { label: '노장', xpMult: 0.8, isDeclining: true };
+}
+
+/** Seeds realistic rival Playmaker/Assist contenders using each real club's top midfielder/winger */
+function seedLeagueAssisters(leagueClubs: RealClub[], userClubId: string, userName = 'STRIKER'): ScorerEntry[] {
+  const list: ScorerEntry[] = [
+    { id: '__user__', name: userName, clubId: userClubId, goals: 0, isUser: true },
+  ];
+  for (const club of leagueClubs) {
+    const maker =
+      club.players.find((p) => ['CAM', 'CM', 'LM', 'RM'].includes(p.position)) ??
+      club.players.find((p) => ['LW', 'RW', 'ST'].includes(p.position)) ??
+      club.players.find((p) => p.position !== 'GK') ??
+      club.players[0];
+    if (maker) {
+      list.push({
+        id: `${club.id}::ast::${maker.name}`,
+        name: maker.name,
+        clubId: club.id,
+        goals: 0,
+      });
+    }
+  }
+  return list;
+}
 export function calcMarketValueM(
   ovr: number,
   careerGoals: number,
   trophies: number,
   avgRating = 6.8,
-  league = 'K League 1'
+  league = 'K League 1',
+  age = STARTING_PLAYER_AGE
 ): number {
   const anchors: Array<[number, number]> = [
     [55, 0.25],
@@ -293,7 +558,9 @@ export function calcMarketValueM(
       ? 1 + Math.min(0.28, (avgRating - 7.0) * 0.14)
       : Math.max(0.88, 1 - (7.0 - avgRating) * 0.08);
   const trophyMult = 1 + Math.min(0.32, trophies * 0.055);
-  const val = (base + goalBonusM) * leagueMult * ratingMult * trophyMult;
+  const ageMult =
+    age <= 21 ? 1.18 : age <= 24 ? 1.12 : age <= 27 ? 1.04 : age <= 29 ? 0.96 : age <= 31 ? 0.82 : Math.max(0.45, 0.7 - (age - 32) * 0.08);
+  const val = (base + goalBonusM) * leagueMult * ratingMult * trophyMult * ageMult;
   return Math.max(0.3, Math.round(val * 10) / 10);
 }
 
@@ -314,23 +581,30 @@ function getSeasonAvgRating(state: CareerState): number {
 
 function initLeagueSeason(state: CareerState, clubId: string, userName: string): void {
   const club = getClubById(clubId);
-  const leagueClubs = getClubsByLeague(club.league);
-  const ids = leagueClubs.map((c) => c.id);
-  const totalRounds = getRoundsForLeague(leagueClubs.length);
+  const activeLeague = getActiveLeagueForClub(state, club.id);
+  const leagueClubs = getLeagueClubsForState(state, activeLeague);
+  const safeClubs = leagueClubs.length >= 2 ? leagueClubs : getClubsByLeague(club.league);
+  const ids = safeClubs.map((c) => c.id);
+  const totalRounds = getRoundsForLeague(safeClubs.length);
 
   state.clubId = club.id;
-  state.league = club.league;
+  state.league = activeLeague;
   state.totalRounds = totalRounds;
   state.round = 1;
   state.seasonMatchesPlayed = 0;
   state.liveSeasonMatches = 0;
   state.seasonGoals = 0;
+  state.seasonAssists = 0;
   state.seasonRatingSum = 0;
   state.seasonRatingCount = 0;
   state.coachCampsUsed = 0;
+  state.skillSessionsUsed = 0;
+  state.extraTrainingsBought = 0;
+  state.trainingSessionsLeft = MAX_TRAININGS_PER_ROUND;
   state.table = emptyTable(ids);
   state.fixtures = buildRoundRobinFixtures(ids, totalRounds);
-  state.scorers = seedLeagueScorers(leagueClubs, club.id, userName);
+  state.scorers = seedLeagueScorers(safeClubs, club.id, userName);
+  state.assisters = seedLeagueAssisters(safeClubs, club.id, userName);
   state.pendingSeasonSummary = null;
 }
 
@@ -343,6 +617,7 @@ export function createInitialCareer(clubId: string, userName = 'STRIKER'): Caree
 
   const state: CareerState = {
     season: 1,
+    age: STARTING_PLAYER_AGE,
     league: club.league,
     round: 1,
     totalRounds: TOTAL_SEASON_ROUNDS,
@@ -352,6 +627,11 @@ export function createInitialCareer(clubId: string, userName = 'STRIKER'): Caree
     wageK: startWage,
     cashK: 60, // modest signing pocket money
     coachCampsUsed: 0,
+    trainingSessionsLeft: MAX_TRAININGS_PER_ROUND,
+    ownedItems: [],
+    extraTrainingsBought: 0,
+    recoveryBuffActive: false,
+    skillSessionsUsed: 0,
     matchesPlayed: 0,
     seasonMatchesPlayed: 0,
     liveSeasonMatches: 0,
@@ -360,6 +640,8 @@ export function createInitialCareer(clubId: string, userName = 'STRIKER'): Caree
     losses: 0,
     seasonGoals: 0,
     careerGoals: 0,
+    seasonAssists: 0,
+    careerAssists: 0,
     bestRating: 6.5,
     ratingSum: 0,
     ratingCount: 0,
@@ -372,6 +654,7 @@ export function createInitialCareer(clubId: string, userName = 'STRIKER'): Caree
     table: {},
     fixtures: [],
     scorers: [],
+    assisters: [],
     recentResults: [],
     history: [],
     rejectedClubIds: [],
@@ -400,13 +683,24 @@ export function loadCareerState(fallbackClubId: string, userName = 'STRIKER'): C
     const merged: CareerState = {
       ...base,
       ...parsed,
+      age:
+        typeof parsed.age === 'number' && Number.isFinite(parsed.age)
+          ? Math.max(16, Math.round(parsed.age))
+          : STARTING_PLAYER_AGE + Math.max(0, (parsed.season ?? 1) - 1),
       clubId: club.id,
       league: parsed.league ?? club.league,
       joinedSeason: parsed.joinedSeason ?? parsed.season ?? 1,
       careerGoals: Math.max(parsed.careerGoals ?? 0, parsed.seasonGoals ?? 0),
-      liveSeasonMatches: parsed.liveSeasonMatches ?? Math.min(parsed.seasonMatchesPlayed ?? 0, 0),
+      seasonAssists: parsed.seasonAssists ?? 0,
+      careerAssists: Math.max(parsed.careerAssists ?? 0, parsed.seasonAssists ?? 0),
+      liveSeasonMatches: parsed.liveSeasonMatches ?? Math.max(0, parsed.seasonMatchesPlayed ?? 0),
       cashK: parsed.cashK ?? 60 + (parsed.matchesPlayed ?? 0) * 10,
       coachCampsUsed: parsed.coachCampsUsed ?? 0,
+      trainingSessionsLeft: parsed.trainingSessionsLeft ?? MAX_TRAININGS_PER_ROUND,
+      ownedItems: Array.isArray(parsed.ownedItems) ? parsed.ownedItems : [],
+      extraTrainingsBought: parsed.extraTrainingsBought ?? 0,
+      recoveryBuffActive: Boolean(parsed.recoveryBuffActive),
+      skillSessionsUsed: parsed.skillSessionsUsed ?? 0,
       rejectedClubIds: parsed.rejectedClubIds ?? [],
       lastTransferWindowTag: parsed.lastTransferWindowTag ?? `S${parsed.season ?? 1}-legacy`,
       history: parsed.history ?? [],
@@ -419,6 +713,9 @@ export function loadCareerState(fallbackClubId: string, userName = 'STRIKER'): C
       merged.totalRounds = Math.max(1, ...merged.fixtures.map((f) => f.round));
       if (!merged.scorers?.length) {
         merged.scorers = seedLeagueScorers(getClubsByLeague(merged.league), merged.clubId, userName);
+      }
+      if (!merged.assisters?.length) {
+        merged.assisters = seedLeagueAssisters(getClubsByLeague(merged.league), merged.clubId, userName);
       }
     }
     merged.wageK = parsed.wageK ?? calcWageK(merged.marketValueM, club.ovr, merged.league);
@@ -436,11 +733,57 @@ export function saveCareerState(state: CareerState): void {
   }
 }
 
+export type SquadRole = 'bench' | 'rotation' | 'starter';
+
+export interface SquadRoleInfo {
+  role: SquadRole;
+  label: string;
+  entryMinute: number; // simulated match minute you come on (0 = starter, 35 = rotation, 58 = bench)
+  playDurationSec: number; // real playable seconds in match (out of 180s)
+  nextGoalText: string;
+}
+
+export function getSquadRoleInfo(state: CareerState, playerOvr: number): SquadRoleInfo {
+  const club = getClubById(state.clubId);
+  const avgR = state.ratingCount > 0 ? state.ratingSum / state.ratingCount : 0;
+
+  if (playerOvr >= club.ovr - 1 || (state.matchesPlayed >= 5 && avgR >= 7.3)) {
+    return {
+      role: 'starter',
+      label: '주전 선발',
+      entryMinute: 0,
+      playDurationSec: 180,
+      nextGoalText: '팀의 확고한 주전입니다!',
+    };
+  }
+  if (playerOvr >= club.ovr - 4 || (state.matchesPlayed >= 3 && avgR >= 6.8)) {
+    return {
+      role: 'rotation',
+      label: '로테이션',
+      entryMinute: 35,
+      playDurationSec: 110,
+      nextGoalText: `선발 승격: OVR ${club.ovr - 1}+ 또는 5경기·평점 7.3+`,
+    };
+  }
+  return {
+    role: 'bench',
+    label: '후보 (벤치)',
+    entryMinute: 58,
+    playDurationSec: 70,
+    nextGoalText: `로테이션 승격: OVR ${club.ovr - 4}+ 또는 3경기·평점 6.8+`,
+  };
+}
+
 export function syncUserScorerMeta(state: CareerState, userName: string, clubId: string): void {
   const me = state.scorers.find((s) => s.isUser);
   if (me) {
     me.name = userName;
     me.clubId = clubId;
+  }
+  const meAst = state.assisters?.find((s) => s.isUser);
+  if (meAst) {
+    meAst.name = userName;
+    meAst.clubId = clubId;
   }
 }
 
@@ -457,6 +800,15 @@ export function getSortedStandings(state: CareerState): TableRow[] {
 
 export function getSortedScorers(state: CareerState): ScorerEntry[] {
   return [...state.scorers].sort((a, b) => {
+    if (b.goals !== a.goals) return b.goals - a.goals;
+    if (a.isUser && !b.isUser) return -1;
+    if (b.isUser && !a.isUser) return 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function getSortedAssisters(state: CareerState): ScorerEntry[] {
+  return [...(state.assisters ?? [])].sort((a, b) => {
     if (b.goals !== a.goals) return b.goals - a.goals;
     if (a.isUser && !b.isUser) return -1;
     if (b.isUser && !a.isUser) return 1;
@@ -592,16 +944,28 @@ function creditClubScorer(state: CareerState, clubId: string, goals: number, ski
   if (goals <= 0) return;
   if (skipUserClub && clubId === state.clubId) return;
   const entry = state.scorers.find((s) => !s.isUser && s.clubId === clubId);
-  if (!entry) return;
-  for (let i = 0; i < goals; i++) {
-    if (Math.random() < 0.52) entry.goals += 1;
+  if (entry) {
+    for (let i = 0; i < goals; i++) {
+      if (Math.random() < 0.68) entry.goals += 1;
+    }
+  }
+  const astEntry = state.assisters?.find((s) => !s.isUser && s.clubId === clubId);
+  if (astEntry) {
+    for (let i = 0; i < goals; i++) {
+      if (Math.random() < 0.78) astEntry.goals += 1;
+    }
   }
 }
 
 export function startNextSeason(state: CareerState, userName = 'STRIKER'): void {
   state.season += 1;
+  state.age = (typeof state.age === 'number' ? state.age : STARTING_PLAYER_AGE) + 1;
   state.rejectedClubIds = [];
   initLeagueSeason(state, state.clubId, userName);
+  const bonuses = getOwnedItemBonuses(state);
+  if (bonuses.seasonSpBonus > 0) {
+    state.sp += bonuses.seasonSpBonus;
+  }
   syncWindowTag(state);
   saveCareerState(state);
 }
@@ -615,18 +979,24 @@ export function recordCareerMatch(
   userGoals: number,
   playerOvr: number,
   isLeagueMatch: boolean,
-  isQuickSim = false
+  isQuickSim = false,
+  liveRating?: number,
+  userAssists = 0
 ): {
   spEarned: number;
   wagePaidK: number;
   rating: number;
   seasonEnded: boolean;
   wonTitle: boolean;
+  wonGoldenBoot: boolean;
+  wonAssistKing: boolean;
   seasonSummary: SeasonSummary | null;
 } {
   state.matchesPlayed += 1;
   state.seasonGoals += userGoals;
   state.careerGoals += userGoals;
+  state.seasonAssists = (state.seasonAssists ?? 0) + userAssists;
+  state.careerAssists = (state.careerAssists ?? 0) + userAssists;
   if (isLeagueMatch) {
     state.seasonMatchesPlayed += 1;
     if (!isQuickSim) state.liveSeasonMatches += 1;
@@ -642,9 +1012,20 @@ export function recordCareerMatch(
   if (me && isLeagueMatch) {
     me.goals += userGoals;
   }
+  const meAst = state.assisters?.find((s) => s.isUser);
+  if (meAst && isLeagueMatch) {
+    meAst.goals += userAssists;
+  }
 
-  let rating = 6.2 + userGoals * 0.9 + (result === 'W' ? 0.7 : result === 'D' ? 0.15 : -0.35);
-  rating = Math.max(5.5, Math.min(10.0, Math.round(rating * 10) / 10));
+  let rating =
+    liveRating !== undefined
+      ? Math.max(3.0, Math.min(10.0, Math.round(liveRating * 10) / 10))
+      : 6.2 + userGoals * 0.9 + (result === 'W' ? 0.7 : result === 'D' ? 0.15 : -0.35);
+  rating = Math.max(3.0, Math.min(10.0, Math.round(rating * 10) / 10));
+  if (isLeagueMatch) {
+    state.trainingSessionsLeft = MAX_TRAININGS_PER_ROUND;
+    state.extraTrainingsBought = 0;
+  }
   state.lastRating = rating;
   state.bestRating = Math.max(state.bestRating, rating);
   state.ratingSum += rating;
@@ -653,10 +1034,15 @@ export function recordCareerMatch(
     state.seasonRatingSum += rating;
     state.seasonRatingCount += 1;
   }
-  state.form = rating >= 7.8 ? '최상' : rating >= 6.8 ? '좋음' : '보통';
+  state.form = state.recoveryBuffActive ? '최상' : rating >= 7.8 ? '최상' : rating >= 6.8 ? '좋음' : '보통';
+  if (state.recoveryBuffActive && isLeagueMatch) {
+    state.recoveryBuffActive = false;
+  }
 
-  // Pay weekly wage (friendly pays 35% appearance fee)
-  const wagePaidK = isLeagueMatch ? state.wageK : Math.max(2, Math.round(state.wageK * 0.35));
+  // Pay weekly wage (friendly pays 35% appearance fee) + owned item/sponsor bonuses
+  const itemBonuses = getOwnedItemBonuses(state);
+  const baseWagePaidK = isLeagueMatch ? state.wageK : Math.max(2, Math.round(state.wageK * 0.35));
+  const wagePaidK = Math.round(baseWagePaidK * itemBonuses.wageMult);
   state.cashK += wagePaidK;
 
   // Tight, earned SP rewards (playing live matches pays more than quick sim!)
@@ -669,7 +1055,7 @@ export function recordCareerMatch(
 
   const oppName = getClubById(oppClubId).displayName;
   state.recentResults.unshift({
-    roundLabel: isLeagueMatch ? `S${state.season} R${state.round}${isQuickSim ? '⚡' : ''}` : '친선전',
+    roundLabel: isLeagueMatch ? `S${state.season} R${state.round}${isQuickSim ? ' · 시뮬' : ''}` : '친선전',
     oppName,
     homeScore: homeGoals,
     awayScore: awayGoals,
@@ -681,6 +1067,8 @@ export function recordCareerMatch(
 
   let seasonEnded = false;
   let wonTitle = false;
+  let wonGoldenBoot = false;
+  let wonAssistKing = false;
   let seasonSummary: SeasonSummary | null = null;
   const leagueName = getLeagueDisplayName(state.league);
 
@@ -692,6 +1080,11 @@ export function recordCareerMatch(
         f.homeGoals = isHome ? homeGoals : awayGoals;
         f.awayGoals = isHome ? awayGoals : homeGoals;
         creditClubScorer(state, oppClubId, awayGoals, true);
+        // Credit teammate scorers/assisters for non-user team goals too!
+        const extraTeamGoals = Math.max(0, homeGoals - userGoals);
+        if (extraTeamGoals > 0) {
+          creditClubScorer(state, userClubId, extraTeamGoals, false);
+        }
       } else {
         const hc = getClubById(f.homeId);
         const ac = getClubById(f.awayId);
@@ -716,8 +1109,17 @@ export function recordCareerMatch(
         state.seasonRatingCount > 0
           ? Math.round((state.seasonRatingSum / state.seasonRatingCount) * 10) / 10
           : rating;
-      const topScorer = getSortedScorers(state)[0];
-      const wonGoldenBoot = Boolean(topScorer?.isUser && (topScorer.goals ?? 0) > 0);
+      const sortedScorers = getSortedScorers(state);
+      const topScorer = sortedScorers[0];
+      wonGoldenBoot = Boolean(topScorer?.isUser && (topScorer.goals ?? 0) > 0);
+      const sortedAssisters = getSortedAssisters(state);
+      const topAssister = sortedAssisters[0];
+      const secondAssister = sortedAssisters[1];
+      wonAssistKing = Boolean(
+        topAssister?.isUser &&
+        (topAssister.goals ?? 0) >= 2 &&
+        (topAssister.goals > (secondAssister?.goals ?? 0) || (topAssister.goals ?? 0) >= 3)
+      );
       const awards: string[] = [];
 
       // Honest SP bonus: pure quick-sim gets reduced trophy SP compared to playing live!
@@ -727,7 +1129,7 @@ export function recordCareerMatch(
 
       if (rank === 1) {
         wonTitle = true;
-        awards.push(`S${state.season} ${leagueName} 우승 🏆`);
+        awards.push(`S${state.season} ${leagueName} 우승`);
         state.trophies.push(`S${state.season} ${leagueName} 우승`);
         spBonus += isLiveSeason ? 3 : 1;
         prizeK += Math.round(220 * getLeagueTierMult(state.league));
@@ -738,27 +1140,96 @@ export function recordCareerMatch(
         prizeK += Math.round(120 * getLeagueTierMult(state.league));
       }
       if (wonGoldenBoot) {
-        awards.push(`S${state.season} 득점왕 👟 (${state.seasonGoals}골)`);
+        awards.push(`S${state.season} 득점왕 (${state.seasonGoals}골)`);
         state.trophies.push(`S${state.season} ${leagueName} 득점왕`);
         spBonus += isLiveSeason ? 2 : 1;
         prizeK += Math.round(90 * getLeagueTierMult(state.league));
+      }
+      if (wonAssistKing) {
+        awards.push(`S${state.season} 도움왕 (${state.seasonAssists ?? 0}도움)`);
+        state.trophies.push(`S${state.season} ${leagueName} 도움왕`);
+        spBonus += isLiveSeason ? 2 : 1;
+        prizeK += Math.round(80 * getLeagueTierMult(state.league));
+      }
+
+      // Automatic multi-tier promotion & relegation (England 1~4부, Spain 1~2부, Germany 1~3부, Italy 1~2부, France 1~2부!)
+      let promotedTo: string | undefined;
+      let relegatedTo: string | undefined;
+      const promotedClubNames: string[] = [];
+      const relegatedClubNames: string[] = [];
+      const prInfo = getPromotionRelegationInfo(state.league);
+      if (prInfo.promoteTo || prInfo.relegateTo) {
+        const sortedIds = getSortedStandings(state).map((r) => r.clubId);
+        const overrides: Record<string, string> = { ...(state.leagueOverrides ?? {}) };
+
+        if (prInfo.promoteTo) {
+          const slots = Math.min(prInfo.promoteTo.slots, Math.floor(sortedIds.length / 3));
+          const upperClubs = getLeagueClubsForState(state, prInfo.promoteTo.league);
+          const goingUp = sortedIds.slice(0, slots);
+          const goingDown = [...upperClubs]
+            .sort((a, b) => (a.ovr + Math.random() * 7) - (b.ovr + Math.random() * 7))
+            .slice(0, slots)
+            .map((c) => c.id);
+          for (const cid of goingUp) {
+            overrides[cid] = prInfo.promoteTo.league;
+            promotedClubNames.push(getClubById(cid).displayName);
+          }
+          for (const cid of goingDown) {
+            overrides[cid] = state.league;
+            relegatedClubNames.push(getClubById(cid).displayName);
+          }
+          if (goingUp.includes(state.clubId)) {
+            promotedTo = getLeagueDisplayName(prInfo.promoteTo.league);
+            awards.push(`S${state.season} ${promotedTo} 승격!`);
+            state.trophies.push(`S${state.season} ${promotedTo} 승격`);
+            spBonus += isLiveSeason ? 2 : 1;
+            prizeK += Math.round(150 * getLeagueTierMult(prInfo.promoteTo.league));
+          }
+        }
+
+        if (prInfo.relegateTo) {
+          const slots = Math.min(prInfo.relegateTo.slots, Math.floor(sortedIds.length / 3));
+          const lowerClubs = getLeagueClubsForState(state, prInfo.relegateTo.league);
+          const goingDown = sortedIds.slice(-slots);
+          const goingUp = [...lowerClubs]
+            .sort((a, b) => (b.ovr + Math.random() * 7) - (a.ovr + Math.random() * 7))
+            .slice(0, slots)
+            .map((c) => c.id);
+          for (const cid of goingDown) {
+            overrides[cid] = prInfo.relegateTo.league;
+            relegatedClubNames.push(getClubById(cid).displayName);
+          }
+          for (const cid of goingUp) {
+            overrides[cid] = state.league;
+            promotedClubNames.push(getClubById(cid).displayName);
+          }
+          if (goingDown.includes(state.clubId)) {
+            relegatedTo = getLeagueDisplayName(prInfo.relegateTo.league);
+            awards.push(`${relegatedTo} 강등`);
+          }
+        }
+
+        state.leagueOverrides = overrides;
       }
 
       state.sp += spBonus;
       state.cashK += prizeK;
 
       const grade: SeasonSummary['grade'] =
-        wonTitle || (rank <= 3 && wonGoldenBoot)
+        wonTitle || promotedTo || (rank <= 3 && (wonGoldenBoot || wonAssistKing))
           ? 'S'
-          : rank <= 4 || state.seasonGoals >= 8
-            ? 'A'
-            : rank <= 8
-              ? 'B'
-              : 'C';
+          : relegatedTo
+            ? 'C'
+            : rank <= 4 || state.seasonGoals >= 8 || (state.seasonAssists ?? 0) >= 6
+              ? 'A'
+              : rank <= 8
+                ? 'B'
+                : 'C';
 
       const clubName = getClubById(state.clubId).displayName;
       seasonSummary = {
         season: state.season,
+        age: state.age,
         leagueName,
         clubName,
         rank,
@@ -767,9 +1238,15 @@ export function recordCareerMatch(
         l: myRow?.l ?? 0,
         pts: myRow?.pts ?? 0,
         userGoals: state.seasonGoals,
+        userAssists: state.seasonAssists ?? 0,
         avgRating,
         wonTitle,
         wonGoldenBoot,
+        wonAssistKing,
+        promotedTo,
+        relegatedTo,
+        promotedClubNames: promotedClubNames.length ? promotedClubNames : undefined,
+        relegatedClubNames: relegatedClubNames.length ? relegatedClubNames : undefined,
         spBonus,
         prizeK,
         liveMatches: state.liveSeasonMatches,
@@ -779,6 +1256,7 @@ export function recordCareerMatch(
       state.pendingSeasonSummary = seasonSummary;
       state.history.unshift({
         season: state.season,
+        age: state.age,
         league: state.league,
         clubId: state.clubId,
         clubName,
@@ -791,43 +1269,56 @@ export function recordCareerMatch(
         avgRating,
         topScorerWon: wonGoldenBoot,
         trophies: awards,
+        promotedTo,
+        relegatedTo,
       });
     }
   }
 
   const curClub = getClubById(state.clubId);
-  state.marketValueM = calcMarketValueM(
-    playerOvr,
-    state.careerGoals,
-    state.trophies.length,
-    getAvgRating(state),
-    state.league
-  );
+  state.marketValueM = Math.round(
+    calcMarketValueM(
+      playerOvr,
+      state.careerGoals,
+      state.trophies.length,
+      getAvgRating(state),
+      state.league,
+      state.age
+    ) * itemBonuses.marketValueMult * 10
+  ) / 10;
   state.wageK = Math.max(state.wageK, calcWageK(state.marketValueM, curClub.ovr, state.league));
   saveCareerState(state);
-  return { spEarned, wagePaidK, rating, seasonEnded, wonTitle, seasonSummary };
+  return { spEarned, wagePaidK, rating, seasonEnded, wonTitle, wonGoldenBoot, wonAssistKing, seasonSummary };
 }
 
 /** Simulates the user's current round league fixture (lower XP & reduced season trophy SP than live play!) */
 export function quickSimCurrentRound(
   state: CareerState,
   playerOvr: number
-): { homeGoals: number; awayGoals: number; userGoals: number; oppName: string; wagePaidK: number; seasonSummary: SeasonSummary | null } | null {
+): { homeGoals: number; awayGoals: number; userGoals: number; userAssists: number; oppName: string; wagePaidK: number; seasonSummary: SeasonSummary | null } | null {
   const next = getNextUserFixture(state);
   if (!next) return null;
   const hc = getClubById(state.clubId);
   const ac = getClubById(next.oppClubId);
   const userBonus = (playerOvr - hc.ovr) * 0.25;
-  const [hg, ag] = simulateScore(hc.ovr + userBonus, ac.ovr);
+  // Pass the TRUE home team first so simulateScore gives home advantage to the actual host!
+  const [rawH, rawA] = next.isHome
+    ? simulateScore(hc.ovr + userBonus, ac.ovr)
+    : simulateScore(ac.ovr, hc.ovr + userBonus);
+  const hg = next.isHome ? rawH : rawA;
+  const ag = next.isHome ? rawA : rawH;
   const userGoals =
     hg > 0 && Math.random() < 0.42 + Math.max(0, (playerOvr - 65) * 0.018)
       ? Math.min(hg, 1 + (Math.random() < 0.22 ? 1 : 0))
       : 0;
-  const res = recordCareerMatch(state, state.clubId, next.oppClubId, hg, ag, userGoals, playerOvr, true, true);
+  const remainingTeamGoals = Math.max(0, hg - userGoals);
+  const userAssists = remainingTeamGoals > 0 && Math.random() < 0.45 ? 1 : 0;
+  const res = recordCareerMatch(state, state.clubId, next.oppClubId, hg, ag, userGoals, playerOvr, true, true, undefined, userAssists);
   return {
     homeGoals: hg,
     awayGoals: ag,
     userGoals,
+    userAssists,
     oppName: ac.displayName,
     wagePaidK: res.wagePaidK,
     seasonSummary: res.seasonSummary,
@@ -868,12 +1359,19 @@ const OFFER_LADDER: OfferSpec[] = [
 
 /** Generates earned, requirement-gated club offers with real negotiation odds */
 export function getTransferOffers(state: CareerState, playerOvr: number): TransferOffer[] {
-  syncWindowTag(state);
+  const win = syncWindowTag(state);
   const current = state.clubId;
   const avgR = getAvgRating(state);
   const seasonAvgR = getSeasonAvgRating(state);
   const bestR = Math.max(avgR, state.seasonRatingCount >= 3 ? seasonAvgR : 0);
-  const contractLocked = state.joinedSeason === state.season && state.round <= state.totalRounds;
+  const isOpenWindow = win.open;
+  // Block transfers during the same season you signed OR after renewing your contract this season!
+  const contractLocked =
+    state.contractRenewedSeason === state.season ||
+    (state.joinedSeason === state.season &&
+      state.round <= state.totalRounds &&
+      !(isOpenWindow && state.round === 1 && state.seasonMatchesPlayed === 0) &&
+      !(isOpenWindow && state.matchesPlayed >= 4));
 
   // Show a smart 6-club slice centered around the player's current progression tier
   const candidates = OFFER_LADDER.filter((spec) => spec.id !== current && ALL_CLUBS.some((c) => c.id === spec.id));
@@ -913,12 +1411,20 @@ export function getTransferOffers(state: CareerState, playerOvr: number): Transf
     const ovrMargin = playerOvr - spec.minOvr;
     const goalMargin = (state.careerGoals - spec.minCareerGoals) * 1.4;
     const ratingMargin = (bestR - spec.minAvgRating) * 28;
-    const rawChance = Math.round(52 + ovrMargin * 8 + goalMargin + ratingMargin);
+    const agentBonus = getOwnedItemBonuses(state).transferChanceBonus;
+    const rawChance = Math.round(52 + ovrMargin * 8 + goalMargin + ratingMargin + agentBonus);
     const acceptChance = allMet ? Math.max(48, Math.min(98, rawChance)) : 0;
     const isOfficialOffer = allMet && acceptChance >= 84;
     const wageK = Math.max(
       state.wageK + 4,
-      calcWageK(Math.max(state.marketValueM, calcMarketValueM(Math.max(playerOvr, spec.minOvr), state.careerGoals, state.trophies.length, bestR, club.league)), club.ovr, club.league)
+      calcWageK(
+        Math.max(
+          state.marketValueM,
+          calcMarketValueM(Math.max(playerOvr, spec.minOvr), state.careerGoals, state.trophies.length, bestR, club.league, state.age)
+        ),
+        club.ovr,
+        club.league
+      )
     );
     const transferFeeM = Math.round(state.marketValueM * (1.05 + (isOfficialOffer ? 0.12 : 0)) * 10) / 10;
     const signingBonusK = Math.round(wageK * (isOfficialOffer ? 5.5 : 3.5));
@@ -941,6 +1447,244 @@ export function getTransferOffers(state: CareerState, playerOvr: number): Transf
   });
 }
 
+function completeTransferMove(
+  state: CareerState,
+  targetClub: RealClub,
+  wageK: number,
+  signingBonusK: number,
+  playerOvr: number,
+  userName: string,
+  headline: string
+): TransferAttemptResult {
+  const wasOffseasonEnd = state.round > state.totalRounds;
+  const wasPreseason = state.round === 1 && state.seasonMatchesPlayed === 0 && state.season > 1;
+  if (wasOffseasonEnd) {
+    state.season += 1;
+    state.age = (typeof state.age === 'number' ? state.age : STARTING_PLAYER_AGE) + 1;
+    state.sp += getOwnedItemBonuses(state).seasonSpBonus;
+  }
+
+  state.wageK = wageK;
+  state.cashK += signingBonusK;
+  state.joinedSeason = state.season;
+  // Once you complete a transfer this season, lock the transfer market so it never immediately refreshes with new offers!
+  state.contractRenewedSeason = state.season;
+  state.rejectedClubIds = [];
+  state.incomingOfferIds = [];
+  state.incomingOffersTag = '';
+  initLeagueSeason(state, targetClub.id, userName);
+  const leagueName = getLeagueDisplayName(state.league);
+  state.marketValueM = Math.round(
+    calcMarketValueM(
+      playerOvr,
+      state.careerGoals,
+      state.trophies.length,
+      getAvgRating(state),
+      state.league,
+      state.age
+    ) *
+      getOwnedItemBonuses(state).marketValueMult *
+      10
+  ) / 10;
+  syncWindowTag(state);
+  saveCareerState(state);
+
+  const note = wasOffseasonEnd || wasPreseason
+    ? `시즌 ${state.season} ${leagueName} 개막 준비 완료!`
+    : `겨울 이적 완료! ${leagueName} 새 리그 일정(R1~R${state.totalRounds})으로 편입되었습니다.`;
+
+  return {
+    ok: true,
+    club: targetClub,
+    signingBonusK,
+    reason: `${targetClub.displayName} ${headline}! 계약금 ${formatMoneyK(signingBonusK)} · 주급 €${wageK}K`,
+    seasonResetNote: note,
+  };
+}
+
+/** Generates 2–4 real incoming offers from clubs genuinely interested in signing you this window */
+export function getIncomingOffers(state: CareerState, playerOvr: number): TransferOffer[] {
+  if (state.contractRenewedSeason === state.season) {
+    return [];
+  }
+  const win = syncWindowTag(state);
+  const avgR = getAvgRating(state);
+  const seasonAvgR = getSeasonAvgRating(state);
+  const bestR = Math.max(avgR, state.seasonRatingCount >= 2 ? seasonAvgR : 0);
+
+  // Pick & cache incoming clubs per transfer window so the list stays stable across tab refreshes!
+  if (win.open && (state.incomingOffersTag !== win.tag || !state.incomingOfferIds || state.incomingOfferIds.length === 0)) {
+    const targetOvrCenter = playerOvr + (bestR >= 7.4 ? 3 : bestR >= 7.0 ? 1 : -1) + (state.seasonGoals >= 6 ? 2 : 0);
+    const pool = ALL_CLUBS.filter((c) => {
+      if (c.id === state.clubId) return false;
+      return Math.abs(c.ovr - targetOvrCenter) <= 6;
+    });
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    const count = bestR >= 7.4 || state.seasonGoals >= 8 ? 4 : bestR >= 6.8 ? 3 : 2;
+    state.incomingOfferIds = shuffled.slice(0, Math.min(count, shuffled.length)).map((c) => c.id);
+    state.incomingOffersTag = win.tag;
+    saveCareerState(state);
+  }
+
+  const ids = win.open ? (state.incomingOfferIds ?? []) : [];
+  return ids
+    .filter((id) => id !== state.clubId && ALL_CLUBS.some((c) => c.id === id))
+    .map((id) => {
+      const club = getClubById(id);
+      const activeLg = getActiveLeagueForClub(state, club.id);
+      const wageK = Math.max(
+        state.wageK + 2,
+        calcWageK(
+          Math.max(
+            state.marketValueM,
+            calcMarketValueM(playerOvr, state.careerGoals, state.trophies.length, bestR, activeLg, state.age)
+          ),
+          club.ovr,
+          activeLg
+        )
+      );
+      const role: TransferOffer['role'] =
+        playerOvr >= club.ovr + 2 ? '주전 핵심' : playerOvr >= club.ovr - 2 ? '로테이션' : '유망주';
+      const signingBonusK = Math.round(wageK * 4.5);
+      const transferFeeM = Math.round(state.marketValueM * 1.08 * 10) / 10;
+      return {
+        club,
+        leagueName: getLeagueDisplayName(activeLg),
+        transferFeeM,
+        wageK,
+        signingBonusK,
+        role,
+        reason:
+          club.ovr > getClubById(state.clubId).ovr
+            ? '상위 구단에서 직접 영입 오퍼를 보내왔습니다!'
+            : '꾸준한 출전을 보장하며 공식 영입 제안을 보냈습니다.',
+        requirements: [],
+        allMet: true,
+        acceptChance: 100,
+        isOfficialOffer: true,
+        rejected: false,
+        contractLocked: false,
+      };
+    });
+}
+
+/** Accepts an incoming offer — 100% guaranteed since that club approached YOU! */
+export function acceptIncomingOffer(
+  state: CareerState,
+  targetClubId: string,
+  playerOvr: number,
+  userName: string
+): TransferAttemptResult {
+  if (state.contractRenewedSeason === state.season) {
+    return { ok: false, reason: `시즌 ${state.season} 잔류 · 재계약을 완료해 이번 시즌 이적시장이 마감되었습니다.` };
+  }
+  const win = syncWindowTag(state);
+  if (!win.open) {
+    return { ok: false, reason: `이적시장 마감 중입니다. (${win.detail})` };
+  }
+  const offer = getIncomingOffers(state, playerOvr).find((o) => o.club.id === targetClubId);
+  if (!offer) {
+    return { ok: false, reason: '도착한 오퍼 목록에 없는 구단입니다.' };
+  }
+  return completeTransferMove(state, offer.club, offer.wageK, offer.signingBonusK, playerOvr, userName, '이적 완료');
+}
+
+/** Computes honest LOW success odds for a once-per-season self-pitch (역오퍼) to ANY club! */
+export function calcCounterOfferChance(state: CareerState, targetClubId: string, playerOvr: number): number {
+  const club = getClubById(targetClubId);
+  const gap = club.ovr - playerOvr;
+  const avgR = getAvgRating(state);
+  const formBonus = avgR >= 7.6 ? 6 : avgR >= 7.2 ? 3 : avgR < 6.5 ? -3 : 0;
+  const goalBonus = Math.min(5, Math.floor(state.careerGoals / 10));
+  const agentBonus = Math.round(getOwnedItemBonuses(state).transferChanceBonus * 0.5);
+
+  let base: number;
+  if (gap >= 12) base = 4;
+  else if (gap >= 8) base = 9;
+  else if (gap >= 4) base = 16;
+  else if (gap >= 0) base = 24;
+  else if (gap >= -4) base = 38;
+  else base = 52;
+
+  return Math.max(2, Math.min(65, base + formBonus + goalBonus + agentBonus));
+}
+
+/** Sends a once-per-season self-pitch (역오퍼) to ANY chosen club with low realistic acceptance odds! */
+export function attemptCounterOffer(
+  state: CareerState,
+  targetClubId: string,
+  playerOvr: number,
+  userName: string
+): TransferAttemptResult {
+  if (state.contractRenewedSeason === state.season) {
+    return { ok: false, reason: `시즌 ${state.season} 잔류 · 재계약을 완료해 이번 시즌 이적시장이 마감되었습니다.` };
+  }
+  if (targetClubId === state.clubId) {
+    return { ok: false, reason: '현재 소속 구단에는 역오퍼를 보낼 수 없습니다.' };
+  }
+  if (state.counterOfferUsedSeason === state.season) {
+    return { ok: false, reason: `시즌 ${state.season} 역오퍼 기회(1회)를 이미 사용했습니다.` };
+  }
+
+  const club = getClubById(targetClubId);
+  const chance = calcCounterOfferChance(state, targetClubId, playerOvr);
+  // Consume the once-per-season counter-offer attempt regardless of outcome!
+  state.counterOfferUsedSeason = state.season;
+
+  const roll = Math.random() * 100;
+  if (roll >= chance) {
+    saveCareerState(state);
+    return {
+      ok: false,
+      club,
+      reason: `${club.displayName} 역오퍼 거절! (성공률 ${chance}%) 구단에서 영입을 거부했습니다. 이번 시즌 역오퍼 기회 소진.`,
+    };
+  }
+
+  const activeLg = getActiveLeagueForClub(state, club.id);
+  const wageK = Math.max(
+    state.wageK + 2,
+    calcWageK(
+      Math.max(
+        state.marketValueM,
+        calcMarketValueM(playerOvr, state.careerGoals, state.trophies.length, getAvgRating(state), activeLg, state.age)
+      ),
+      club.ovr,
+      activeLg
+    )
+  );
+  const signingBonusK = Math.round(wageK * 4.0);
+  return completeTransferMove(state, club, wageK, signingBonusK, playerOvr, userName, `역오퍼 극적 성사 (${chance}%)`);
+}
+
+/** Renews contract with current club once per season (loyalty bonus + wage bump!) */
+export function renewCurrentContract(
+  state: CareerState,
+  playerOvr: number
+): { ok: boolean; reason: string; bonusK?: number; newWageK?: number } {
+  if (state.contractRenewedSeason === state.season) {
+    return { ok: false, reason: `시즌 ${state.season} 재계약은 이미 완료했습니다.` };
+  }
+  const club = getClubById(state.clubId);
+  const avgR = getAvgRating(state);
+  const raisePct = avgR >= 7.5 || state.seasonGoals >= 8 ? 0.22 : avgR >= 7.0 ? 0.14 : 0.08;
+  const newWageK = Math.max(state.wageK + 2, Math.round(state.wageK * (1 + raisePct)));
+  const bonusK = Math.round(newWageK * (3.5 + (playerOvr >= club.ovr ? 1.5 : 0)));
+
+  state.wageK = newWageK;
+  state.cashK += bonusK;
+  state.contractRenewedSeason = state.season;
+  state.joinedSeason = state.season;
+  saveCareerState(state);
+
+  return {
+    ok: true,
+    bonusK,
+    newWageK,
+    reason: `${club.displayName} 재계약 완료! 주급 €${newWageK}K · 잔류 보너스 ${formatMoneyK(bonusK)}`,
+  };
+}
+
 /** Tough transfer negotiation — checks window, contract lock, requirements, and rejection odds! */
 export function attemptTransfer(
   state: CareerState,
@@ -948,6 +1692,9 @@ export function attemptTransfer(
   playerOvr: number,
   userName: string
 ): TransferAttemptResult {
+  if (state.contractRenewedSeason === state.season) {
+    return { ok: false, reason: `시즌 ${state.season} 잔류 · 재계약을 완료해 이번 시즌 이적시장이 마감되었습니다.` };
+  }
   const win = syncWindowTag(state);
   if (!win.open) {
     return { ok: false, reason: `이적시장 마감 중입니다. (${win.detail})` };
@@ -978,37 +1725,5 @@ export function attemptTransfer(
     };
   }
 
-  // Accepted! Move player cleanly into the target club's ACTUAL league.
-  const wasOffseasonEnd = state.round > state.totalRounds;
-  const wasPreseason = state.round === 1 && state.seasonMatchesPlayed === 0 && state.season > 1;
-  if (wasOffseasonEnd) {
-    state.season += 1;
-  }
-
-  state.wageK = offer.wageK;
-  state.cashK += offer.signingBonusK;
-  state.joinedSeason = state.season;
-  state.rejectedClubIds = [];
-  initLeagueSeason(state, offer.club.id, userName);
-  state.marketValueM = calcMarketValueM(
-    playerOvr,
-    state.careerGoals,
-    state.trophies.length,
-    getAvgRating(state),
-    state.league
-  );
-  syncWindowTag(state);
-  saveCareerState(state);
-
-  const note = wasOffseasonEnd || wasPreseason
-    ? `시즌 ${state.season} ${offer.leagueName} 개막 준비 완료!`
-    : `겨울 이적 완료! ${offer.leagueName} 새 리그 일정(R1~R${state.totalRounds})으로 편입되었습니다.`;
-
-  return {
-    ok: true,
-    club: offer.club,
-    signingBonusK: offer.signingBonusK,
-    reason: `${offer.club.displayName} 이적 성공! 계약금 ${formatMoneyK(offer.signingBonusK)} · 주급 €${offer.wageK}K`,
-    seasonResetNote: note,
-  };
+  return completeTransferMove(state, offer.club, offer.wageK, offer.signingBonusK, playerOvr, userName, '이적 성공');
 }

@@ -3,6 +3,14 @@ import { BALL, GOAL } from '../core/constants';
 import type { DefenderSpawn } from '../core/types';
 import type { SoccerBall } from '../entities/ball';
 import type { PlayerController } from '../entities/player';
+import {
+  createBackPrintMaterial,
+  generateAppearance,
+  getJerseyFabricMaterial,
+  pickExpression,
+  SHARED_PLAYER_GEO,
+} from './matchPlayer';
+import { assembleR15Rig, getHairMaterial, getSkinMaterial } from './playerModel';
 
 interface HumanoidRig {
   root: THREE.Group;
@@ -19,48 +27,44 @@ function buildHumanoid(options: {
   sockColor: number;
   bootColor: number;
   gloveColor?: number;
-  skinColor?: number;
-  hairColor?: number;
+  seed?: string;
+  shirtNumber?: number;
 }): HumanoidRig {
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: options.skinColor ?? 0xe2b494,
-    roughness: 0.72,
-  });
-  const jerseyMat = new THREE.MeshStandardMaterial({
-    color: options.jerseyColor,
-    roughness: 0.55,
-  });
-  const shortsMat = new THREE.MeshStandardMaterial({
-    color: options.shortsColor,
-    roughness: 0.7,
-  });
-  const sockMat = new THREE.MeshStandardMaterial({
-    color: options.sockColor,
-    roughness: 0.75,
-  });
-  const bootMat = new THREE.MeshStandardMaterial({
-    color: options.bootColor,
-    roughness: 0.4,
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: options.hairColor ?? 0x1b1d22,
-    roughness: 0.85,
-  });
+  const isGk = Boolean(options.gloveColor);
+  const appearance = generateAppearance(options.seed ?? (isGk ? 'train_gk' : 'train_def'), isGk ? 'GK' : 'DF', 'kleague1');
+  const skinMat = getSkinMaterial(appearance.skinColor);
+  const jerseyMat = getJerseyFabricMaterial(options.jerseyColor);
+  const shortsMat = new THREE.MeshStandardMaterial({ color: options.shortsColor, roughness: 0.82 });
+  const sockMat = new THREE.MeshStandardMaterial({ color: options.sockColor, roughness: 0.82 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: options.bootColor, roughness: 0.34 });
+  const soleMat = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.86 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf2f4f7, roughness: 0.72 });
+  const hairMat = getHairMaterial(appearance.hairColor);
   const gloveMat = options.gloveColor
-    ? new THREE.MeshStandardMaterial({ color: options.gloveColor, roughness: 0.45 })
+    ? new THREE.MeshStandardMaterial({ color: options.gloveColor, roughness: 0.48 })
     : skinMat;
 
   const root = new THREE.Group();
   const body = new THREE.Group();
+  const upperBody = new THREE.Group();
+  const leftLeg = new THREE.Group();
+  const rightLeg = new THREE.Group();
+  const leftShin = new THREE.Group();
+  const rightShin = new THREE.Group();
+  const leftArm = new THREE.Group();
+  const rightArm = new THREE.Group();
+  const leftFore = new THREE.Group();
+  const rightFore = new THREE.Group();
+  body.scale.set(appearance.widthScale, appearance.heightScale, appearance.widthScale);
   root.add(body);
 
   // Soft ground shadow disc
   const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.46, 20),
+    SHARED_PLAYER_GEO.shadow,
     new THREE.MeshBasicMaterial({
       color: 0x0b1f0d,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.32,
       depthWrite: false,
     })
   );
@@ -68,82 +72,39 @@ function buildHumanoid(options: {
   shadow.position.y = 0.015;
   root.add(shadow);
 
-  // Torso (jersey)
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.62, 0.26), jerseyMat);
-  torso.position.y = 1.18;
-  torso.castShadow = true;
-  body.add(torso);
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: options.bootColor === 0xf4f7f2 ? 0x1e293b : 0xf4f7f2,
+    roughness: 0.4,
+  });
 
-  // Pelvis / Shorts
-  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.26, 0.25), shortsMat);
-  pelvis.position.y = 0.82;
-  pelvis.castShadow = true;
-  body.add(pelvis);
-
-  // Head & Hair
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.165, 16, 14), skinMat);
-  head.position.y = 1.68;
-  head.castShadow = true;
-  body.add(head);
-
-  const hair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.172, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
-    hairMat
-  );
-  hair.position.set(0, 1.71, -0.01);
-  body.add(hair);
-
-  // Legs
-  const makeLeg = (offsetX: number) => {
-    const leg = new THREE.Group();
-    leg.position.set(offsetX, 0.78, 0);
-
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.075, 0.36, 10), shortsMat);
-    thigh.position.y = -0.18;
-    thigh.castShadow = true;
-    leg.add(thigh);
-
-    const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.056, 0.38, 10), sockMat);
-    calf.position.y = -0.52;
-    calf.castShadow = true;
-    leg.add(calf);
-
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 0.24), bootMat);
-    boot.position.set(0, -0.73, 0.06);
-    boot.castShadow = true;
-    leg.add(boot);
-
-    return leg;
-  };
-
-  const leftLeg = makeLeg(-0.13);
-  const rightLeg = makeLeg(0.13);
-  body.add(leftLeg, rightLeg);
-
-  // Arms
-  const makeArm = (offsetX: number) => {
-    const arm = new THREE.Group();
-    arm.position.set(offsetX, 1.44, 0);
-
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.056, 0.34, 10), jerseyMat);
-    upper.position.y = -0.16;
-    upper.castShadow = true;
-    arm.add(upper);
-
-    const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.044, 0.28, 10), skinMat);
-    fore.position.y = -0.44;
-    arm.add(fore);
-
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(options.gloveColor ? 0.082 : 0.055, 10, 10), gloveMat);
-    hand.position.y = -0.6;
-    arm.add(hand);
-
-    return arm;
-  };
-
-  const leftArm = makeArm(-0.3);
-  const rightArm = makeArm(0.3);
-  body.add(leftArm, rightArm);
+  assembleR15Rig({
+    jerseyMat,
+    shortsMat,
+    sockMat,
+    skinMat,
+    hairMat,
+    bootMat,
+    accentMat,
+    trimMat,
+    soleMat,
+    gloveMat: isGk ? gloveMat : undefined,
+    backPrintMat: createBackPrintMaterial(options.jerseyColor, isGk ? 'KEEPER' : 'DEFENDER', options.shirtNumber ?? (isGk ? 1 : 4)),
+    hairStyle: appearance.hairStyle,
+    expression: pickExpression(options.seed ?? (isGk ? 'train_gk' : 'train_def')),
+    hairHex: appearance.hairColor,
+    hasBeard: appearance.hasBeard,
+    isGk,
+    body,
+    upperBody,
+    leftLeg,
+    rightLeg,
+    leftShin,
+    rightShin,
+    leftArm,
+    rightArm,
+    leftFore,
+    rightFore,
+  });
 
   return { root, body, leftLeg, rightLeg, leftArm, rightArm };
 }
@@ -202,8 +163,8 @@ export class GoalkeeperAI {
     this.rig.root.position.copy(this.pos);
     this.rig.body.position.set(0, 0, 0);
     this.rig.body.rotation.set(0, 0, 0);
-    this.rig.leftArm.rotation.set(-0.2, 0, 0.3);
-    this.rig.rightArm.rotation.set(-0.2, 0, -0.3);
+    this.rig.leftArm.rotation.set(-0.25, 0, -0.45);
+    this.rig.rightArm.rotation.set(-0.25, 0, 0.45);
     this.rig.leftLeg.rotation.set(0, 0, 0);
     this.rig.rightLeg.rotation.set(0, 0, 0);
   }
@@ -221,113 +182,162 @@ export class GoalkeeperAI {
     }
 
     const isPro = this.level === 'pro';
-    const trackSpeed = isPro ? 3.8 : 2.9;
-    const maxDiveReachX = isPro ? 1.55 : 1.32;
+    const trackSpeed = isPro ? 5.8 : 5.0;
+    const maxDiveReachX = isPro ? 2.05 : 1.82;
 
-    // 1. Detect incoming shot heading toward the goal opening (with realistic human reaction delay!)
+    // 1. Detect incoming shot heading toward the goal opening (up to 40m away!)
     const incomingShot =
       this.diveState === 'ready' &&
-      ball.vel.z < -8.0 &&
+      ball.vel.z < -7.2 &&
       ball.pos.z > GOAL.LINE_Z + 0.4 &&
-      ball.pos.z < GOAL.LINE_Z + 22;
+      ball.pos.z < GOAL.LINE_Z + 40;
 
+    let preTrackX: number | null = null;
     if (incomingShot) {
-      if (this.reactionTimer <= 0) {
-        this.reactionTimer = isPro ? 0.16 : 0.24;
-      } else {
-        this.reactionTimer -= dt;
+      const distZ = ball.pos.z - (GOAL.LINE_Z + 0.55);
+      const vz = Math.max(1, -ball.vel.z);
+      const timeToGoal = distZ / vz;
+      // Sharper curve read (48%) so only truly well-placed, fast curlers beat the keeper!
+      const spinShiftX = ball.spin.y * 0.014 * Math.min(1.5, timeToGoal * timeToGoal) * vz * 0.48;
+      const rawPredX = ball.pos.x + ball.vel.x * timeToGoal - spinShiftX;
+      const predY = Math.max(
+        0.2,
+        ball.pos.y + ball.vel.y * timeToGoal - 0.5 * BALL.GRAVITY * timeToGoal * timeToGoal
+      );
+
+      // Faster keeper reaction (0.10s pro / 0.15s normal)
+      const reactDelay = isPro ? 0.10 : 0.15;
+      if (this.reactionTimer < reactDelay) {
+        this.reactionTimer += dt;
       }
 
-      if (this.reactionTimer <= 0.001) {
-        const distZ = ball.pos.z - (GOAL.LINE_Z + 0.55);
-        const timeToGoal = distZ / Math.max(1, -ball.vel.z);
-        if (timeToGoal > 0 && timeToGoal < (isPro ? 0.56 : 0.48)) {
-          // Heavily curved shots fool the keeper's linear prediction — rewards 감아차기!
-          const predX = ball.pos.x + ball.vel.x * timeToGoal;
-          const predY = Math.max(
-            0.2,
-            ball.pos.y + ball.vel.y * timeToGoal - 0.5 * BALL.GRAVITY * timeToGoal * timeToGoal
-          );
-          if (Math.abs(predX) <= GOAL.HALF_WIDTH + 0.5 && predY <= GOAL.HEIGHT + 0.8) {
-            const curvePenalty = Math.min(0.65, Math.abs(ball.spin.y) * 0.08);
-            const mistake = (Math.random() - 0.5) * ((isPro ? 0.95 : 1.45) + curvePenalty);
-            this.targetX = Math.max(
-              -GOAL.HALF_WIDTH + 0.45,
-              Math.min(GOAL.HALF_WIDTH - 0.45, predX + mistake)
-            );
-            this.targetY = predY;
-            const dx = this.targetX - this.pos.x;
-            if (Math.abs(dx) > 0.65) {
-              this.diveDir = dx > 0 ? 1 : -1;
-              this.diveState = 'diving';
-              this.diveTimer = 0.56;
-            }
-          }
+      const reacted = this.reactionTimer >= reactDelay;
+      if (reacted && timeToGoal > 0 && timeToGoal < 2.2 && Math.abs(rawPredX) <= GOAL.HALF_WIDTH + 2.0) {
+        preTrackX = Math.max(
+          -GOAL.HALF_WIDTH + 0.48,
+          Math.min(GOAL.HALF_WIDTH - 0.48, rawPredX)
+        );
+      }
+
+      if (reacted && timeToGoal > 0 && timeToGoal < 0.88 && Math.abs(rawPredX) <= GOAL.HALF_WIDTH + 0.6 && predY <= GOAL.HEIGHT + 0.82) {
+        const curvePenalty = Math.min(0.45, Math.abs(ball.spin.y) * 0.055);
+        const mistake = (Math.random() - 0.5) * ((isPro ? 0.30 : 0.48) + curvePenalty);
+        this.targetX = Math.max(
+          -GOAL.HALF_WIDTH + 0.42,
+          Math.min(GOAL.HALF_WIDTH - 0.42, rawPredX + mistake)
+        );
+        this.targetY = predY;
+        const dx = this.targetX - this.pos.x;
+        if (Math.abs(dx) > 0.42) {
+          this.diveDir = dx > 0 ? 1 : -1;
+          this.diveState = 'diving';
+          this.diveTimer = 0.54;
         }
       }
     } else if (this.diveState === 'ready') {
       this.reactionTimer = 0;
     }
 
-    // 2. Movement / Dive animation state machine
+    // 2. Movement / Dive animation state machine (TRUE angle-bisector + near-post cover!)
     if (this.diveState === 'ready') {
-      const goalTargetX = Math.max(
-        -GOAL.HALF_WIDTH + 0.9,
-        Math.min(GOAL.HALF_WIDTH - 0.9, ball.pos.x * 0.48)
-      );
+      const bx = ball.pos.x;
+      const bz = ball.pos.z;
+      const distGoal = Math.hypot(bx, bz - GOAL.LINE_Z);
+      const lDx = -GOAL.HALF_WIDTH - bx;
+      const lDz = GOAL.LINE_Z - bz;
+      const rDx = GOAL.HALF_WIDTH - bx;
+      const rDz = GOAL.LINE_Z - bz;
+      const lLen = Math.hypot(lDx, lDz) || 1;
+      const rLen = Math.hypot(rDx, rDz) || 1;
+      const bisX = -(lDx / lLen + rDx / rLen);
+      const bisZ = -(lDz / lLen + rDz / rLen);
+      const bisLen = Math.hypot(bisX, bisZ) || 1;
+
+      const distPlayer = Math.hypot(player.pos.x, Math.max(0, player.pos.z - GOAL.LINE_Z));
+      const outDist =
+        distPlayer < 16
+          ? Math.min(3.6, Math.max(0.85, 3.8 - distPlayer * 0.2))
+          : 0.75;
+      let idleTargetX = (bisX / bisLen) * outDist * 1.1;
+      if (Math.abs(bx) > 4.5 && distGoal < 22) {
+        const nearPostX = Math.sign(bx) * (GOAL.HALF_WIDTH - 0.58);
+        const wideBias = Math.min(0.6, (Math.abs(bx) - 4.5) / 14);
+        idleTargetX = idleTargetX * (1 - wideBias * 0.55) + nearPostX * (wideBias * 0.55);
+      }
+      idleTargetX = Math.max(-GOAL.HALF_WIDTH + 0.5, Math.min(GOAL.HALF_WIDTH - 0.5, idleTargetX));
+
+      const goalTargetX = preTrackX !== null ? preTrackX : idleTargetX;
+      const moveSpeed = preTrackX !== null ? (isPro ? 7.0 : 6.0) : trackSpeed;
       const dx = goalTargetX - this.pos.x;
-      const move = Math.sign(dx) * Math.min(Math.abs(dx), trackSpeed * dt);
+      const move = Math.sign(dx) * Math.min(Math.abs(dx), moveSpeed * dt);
       this.pos.x += move;
 
-      // Step out gently if attacker approaches 1v1 inside the box
-      const distPlayer = Math.max(0, player.pos.z - GOAL.LINE_Z);
-      const desiredZ =
-        distPlayer < 8.5
-          ? GOAL.LINE_Z + 0.55 + Math.min(1.2, (8.5 - distPlayer) * 0.18)
-          : GOAL.LINE_Z + 0.55;
-      this.pos.z += (desiredZ - this.pos.z) * Math.min(1, dt * 3.0);
+      const desiredZ = GOAL.LINE_Z + outDist;
+      this.pos.z += (desiredZ - this.pos.z) * Math.min(1, dt * 3.5);
 
-      if (Math.abs(move) > 0.01) {
-        this.strideTime += dt * 10;
+      const distToBall = Math.hypot(bx - this.pos.x, bz - this.pos.z);
+      const is1v1Spread = distGoal < 12.0 && distToBall < 3.8;
+      if (is1v1Spread) {
+        // 1v1 Star Block stance!
+        this.rig.body.position.set(0, -0.12, 0);
+        this.rig.body.rotation.set(0, 0, 0);
+        this.rig.leftLeg.rotation.set(-0.18, 0, -0.44);
+        this.rig.rightLeg.rotation.set(-0.18, 0, 0.44);
+        this.rig.leftArm.rotation.set(-0.18, 0, -1.52);
+        this.rig.rightArm.rotation.set(-0.18, 0, 1.52);
+      } else {
+        if (Math.abs(move) > 0.01) {
+          this.strideTime += dt * 10;
+        }
+        const shuffle = Math.sin(this.strideTime) * Math.min(0.28, Math.abs(move) * 14);
+        this.rig.body.position.set(0, Math.abs(shuffle) * 0.08, 0);
+        this.rig.body.rotation.set(0, 0, 0);
+        this.rig.leftLeg.rotation.x = shuffle;
+        this.rig.rightLeg.rotation.x = -shuffle;
+        this.rig.leftArm.rotation.set(-0.38, 0, -0.58);
+        this.rig.rightArm.rotation.set(-0.38, 0, 0.58);
       }
-      const shuffle = Math.sin(this.strideTime) * Math.min(0.28, Math.abs(move) * 14);
-      this.rig.body.position.set(0, Math.abs(shuffle) * 0.08, 0);
-      this.rig.body.rotation.set(0, 0, 0);
-      this.rig.leftLeg.rotation.x = shuffle;
-      this.rig.rightLeg.rotation.x = -shuffle;
-      // Keeper ready stance arms raised outward
-      this.rig.leftArm.rotation.set(-0.35, 0, 0.52);
-      this.rig.rightArm.rotation.set(-0.35, 0, -0.52);
     } else if (this.diveState === 'diving') {
       this.diveTimer -= dt;
       const dx = this.targetX - this.pos.x;
-      const step = Math.sign(dx) * Math.min(Math.abs(dx), (isPro ? 5.6 : 4.5) * dt);
+      const step = Math.sign(dx) * Math.min(Math.abs(dx), (isPro ? 7.6 : 6.6) * dt);
       this.pos.x = Math.max(
         -GOAL.HALF_WIDTH + 0.35,
         Math.min(GOAL.HALF_WIDTH - 0.35, this.pos.x + step)
       );
 
-      const p = 1 - Math.max(0, this.diveTimer) / 0.56;
+      const p = 1 - Math.max(0, this.diveTimer) / 0.54;
       const arc = Math.sin(p * Math.PI);
-      const tilt = -this.diveDir * Math.min(1.18, p * 2.2);
+      const isRight = this.diveDir > 0;
+      const isLow = this.targetY < 0.72;
+      const isHigh = this.targetY > 1.55;
+      const tilt = isLow
+        ? -this.diveDir * Math.min(1.48, p * 3.0)
+        : isHigh
+          ? -this.diveDir * arc * 1.08
+          : -this.diveDir * arc * 1.38;
       this.rig.body.rotation.z = tilt;
-      this.rig.body.position.y = arc * Math.min(0.5, Math.max(0.14, this.targetY * 0.24));
-      this.rig.leftArm.rotation.set(-0.1, 0, 2.35);
-      this.rig.rightArm.rotation.set(-0.1, 0, -2.35);
-      this.rig.leftLeg.rotation.x = -0.2;
-      this.rig.rightLeg.rotation.x = 0.25;
+      this.rig.body.position.y = isLow
+        ? 0.22 + arc * 0.14
+        : isHigh
+          ? arc * 0.68
+          : 0.16 + arc * 0.36;
+      this.rig.leftArm.rotation.set(-0.2, 0, isRight ? -1.3 : -2.85);
+      this.rig.rightArm.rotation.set(-0.2, 0, isRight ? 2.85 : 1.3);
+      this.rig.leftLeg.rotation.set(0.1 * arc, 0, isRight ? -0.18 : -0.35);
+      this.rig.rightLeg.rotation.set(0.1 * arc, 0, isRight ? 0.35 : 0.18);
 
       if (this.diveTimer <= 0) {
         this.diveState = 'recover';
-        this.diveTimer = 0.48;
+        this.diveTimer = 0.34;
       }
     } else {
       // Recover back to standing
       this.diveTimer -= dt;
       this.rig.body.rotation.z *= Math.max(0, 1 - dt * 8);
       this.rig.body.position.y *= Math.max(0, 1 - dt * 8);
-      this.rig.leftArm.rotation.set(-0.25, 0, 0.45);
-      this.rig.rightArm.rotation.set(-0.25, 0, -0.45);
+      this.rig.leftArm.rotation.set(-0.25, 0, -0.45);
+      this.rig.rightArm.rotation.set(-0.25, 0, 0.45);
       if (this.diveTimer <= 0) {
         this.diveState = 'ready';
         this.diveDir = 0;
@@ -339,18 +349,18 @@ export class GoalkeeperAI {
     this.rig.root.position.copy(this.pos);
     this.rig.root.rotation.y = Math.atan2(ball.pos.x - this.pos.x, ball.pos.z - this.pos.z) * 0.35;
 
-    // 3. Ball save collision check (top corners & blasting power shots can beat him!)
-    if (this.saveCooldown <= 0 && ball.vel.z < -0.5) {
+    // 3. Ball save collision check (stronger glove reach; top-corner rockets still beat him!)
+    if (this.saveCooldown <= 0 && ball.vel.z < -0.12) {
       const impactSpeed = ball.vel.length();
-      // Rocket shots (>29 m/s) shrink effective keeper glove control slightly
-      const powerSlip = impactSpeed > 28 ? 0.14 : 0;
-      const reachX = Math.max(0.45, (this.diveState === 'diving' ? maxDiveReachX * 0.62 : 0.48) - powerSlip);
-      const reachY = this.diveState === 'diving' ? 1.82 : 1.72;
+      // Only blistering top-speed rockets (>31 m/s) shrink glove reach slightly
+      const powerSlip = impactSpeed > 31 ? 0.08 : 0;
+      const reachX = Math.max(0.62, (this.diveState === 'diving' ? maxDiveReachX * 0.78 : 0.76) - powerSlip);
+      const reachY = this.diveState === 'diving' ? 2.28 : 1.98;
       const dx = ball.pos.x - this.pos.x;
       const dz = ball.pos.z - this.pos.z;
       if (
         Math.abs(dx) <= reachX + BALL.RADIUS &&
-        Math.abs(dz) <= 0.42 + BALL.RADIUS &&
+        Math.abs(dz) <= 0.7 + BALL.RADIUS &&
         ball.pos.y <= reachY + BALL.RADIUS
       ) {
         const outDirX = dx >= 0 ? 1 : -1;
@@ -395,7 +405,8 @@ export class DefenderAI {
       shortsColor: 0x1e272e,
       sockColor: 0xd63031,
       bootColor: 0xf4f7f2,
-      hairColor: 0x2b211a,
+      seed: `def_${spawn.x}_${spawn.z}`,
+      shirtNumber: 4 + (Math.abs(Math.round(spawn.x + spawn.z)) % 15),
     });
     this.group.add(this.rig.root);
 
@@ -438,6 +449,7 @@ export class DefenderAI {
     this.beatAwarded = false;
     this.stunStars.visible = false;
     this.rig.root.position.copy(this.pos);
+    this.threatRing.position.set(this.pos.x, 0.025, this.pos.z);
     this.rig.body.rotation.set(0, 0, 0);
   }
 
@@ -523,12 +535,29 @@ export class DefenderAI {
         tackled = true;
       }
 
-      // Animate legs & arms
-      const swing = Math.sin(this.strideTime) * 0.45;
-      this.rig.leftLeg.rotation.x = swing;
-      this.rig.rightLeg.rotation.x = -swing;
-      this.rig.leftArm.rotation.x = -swing * 0.65;
-      this.rig.rightArm.rotation.x = swing * 0.65;
+      // Natural defensive stride or low jockey ready stance when holding position!
+      const moveFactor = d > 0.12 ? Math.min(1, speed / 5.5) : 0;
+      const s = Math.sin(this.strideTime);
+      const damp = Math.min(1, dt * 10);
+      if (moveFactor > 0.05) {
+        const legAmp = 0.34 + 0.36 * moveFactor;
+        const fwdBias = -0.06 - 0.16 * moveFactor;
+        this.rig.leftLeg.rotation.x = fwdBias - s * legAmp;
+        this.rig.rightLeg.rotation.x = fwdBias + s * legAmp;
+        this.rig.leftArm.rotation.set(s * legAmp * 0.62, 0, -0.16);
+        this.rig.rightArm.rotation.set(-s * legAmp * 0.62, 0, 0.16);
+        this.rig.body.rotation.x += (0.04 + 0.12 * moveFactor - this.rig.body.rotation.x) * damp;
+        this.rig.body.rotation.y = -s * 0.06 * moveFactor;
+        this.rig.body.position.y = Math.abs(Math.cos(this.strideTime)) * 0.04 * moveFactor;
+      } else {
+        this.rig.leftLeg.rotation.x += (-0.08 - this.rig.leftLeg.rotation.x) * damp;
+        this.rig.rightLeg.rotation.x += (0.08 - this.rig.rightLeg.rotation.x) * damp;
+        this.rig.leftArm.rotation.set(-0.22, 0, -0.34);
+        this.rig.rightArm.rotation.set(-0.22, 0, 0.34);
+        this.rig.body.rotation.x += (0.14 - this.rig.body.rotation.x) * damp;
+        this.rig.body.rotation.y *= Math.max(0, 1 - damp);
+        this.rig.body.position.y += (-0.03 - this.rig.body.position.y) * damp;
+      }
     }
 
     // Award clean beat bonus if attacker slips behind defender!

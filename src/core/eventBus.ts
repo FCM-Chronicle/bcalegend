@@ -37,6 +37,6 @@ export interface GameEvents extends Record<string, unknown> {
   postHit: { speed: number };
   netHit: { speed: number; localX: number; localY: number };
   goal: { speedKmh: number; distanceM: number };
-  whistle: { kind: 'start' | 'goal' | 'complete' };
+  whistle: { kind: 'start' | 'goal' | 'complete' | 'foul'; isHomeGoal?: boolean };
   levelUp: { level: number };
 }

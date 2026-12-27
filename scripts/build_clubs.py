@@ -3,23 +3,30 @@ import json
 import collections
 from pathlib import Path
 
-CSV_PATH = Path('/home/antigravity/upload/5cb7ae17-733e-4ea1-b252-b10809ab71d2/players_(1)-4ix49k.csv')
-OUT_PATH = Path('/home/antigravity/soccer-3d/src/data/clubs.json')
+CSV_PATH = Path(r'C:\Users\PC\.gemini\antigravity\brain\fbd4ffe9-52a7-42db-88b3-d4bd40b986b8\scratch\players.csv')
+OUT_PATH = Path(r'C:\Users\PC\vsc\become a legend\bcalegend\src\data\clubs.json')
 
 INCLUDED_LEAGUES = [
     'K League 1',
     'Premier League',
+    'EFL Championship',
+    'EFL League One',
+    'EFL League Two',
     'LALIGA EA SPORTS',
+    'LALIGA HYPERMOTION',
     'Bundesliga',
+    'Bundesliga 2',
+    '3. Liga',
     'Serie A Enilive',
+    'Serie BKT',
     "Ligue 1 McDonald's",
+    'Ligue 2 BKT',
     'Eredivisie',
     'Liga Portugal',
     'MLS',
     'ROSHN Saudi League',
     'Trendyol Süper Lig',
     'Scottish Premiership',
-    'EFL Championship',
     'CSL',
 ]
 
@@ -190,16 +197,22 @@ def make_short_code(name: str) -> str:
 
 def main():
     with CSV_PATH.open('r', encoding='utf-8-sig', errors='replace') as f:
-        rows = list(csv.DictReader(f))
+        reader = csv.reader(f)
+        first = next(reader, None)
+        # Support both headered CSV and headerless Google Sheet export
+        has_header = bool(first and first[0].strip().lower() in ('player_id', 'id', 'sofifa_id'))
+        all_rows = list(reader) if has_header else ([first] + list(reader) if first else [])
 
     grouped = collections.defaultdict(list)
-    for r in rows:
-        lg = r.get('league', '').strip()
+    for r in all_rows:
+        if len(r) < 24:
+            continue
+        lg = r[8].strip()
         if lg not in INCLUDED_LEAGUES:
             continue
-        if r.get('gender') != "Men's Football":
+        if r[10].strip() != "Men's Football":
             continue
-        club = r.get('club', '').strip()
+        club = r[7].strip()
         if not club:
             continue
         grouped[(lg, club)].append(r)
@@ -208,31 +221,31 @@ def main():
     clubs_out = []
 
     for (lg, club), players in sorted(grouped.items(), key=lambda kv: (league_order[kv[0][0]], kv[0][1])):
-        players.sort(key=lambda x: -safe_int(x.get('overall_rating'), 60))
+        players.sort(key=lambda x: -safe_int(x[4], 60))
         is_kl = lg == 'K League 1'
         chosen = players if is_kl else players[:18]
         # Guarantee at least 1 GK in every squad
-        if not any(p.get('position') == 'GK' for p in chosen):
-            gk = next((p for p in players if p.get('position') == 'GK'), None)
+        if not any(p[5].strip() == 'GK' for p in chosen):
+            gk = next((p for p in players if p[5].strip() == 'GK'), None)
             if gk:
                 chosen.append(gk)
 
         compact_players = []
         for p in chosen:
-            cname = (p.get('common_name') or '').strip()
-            fname = (p.get('first_name') or '').strip()
-            lname = (p.get('last_name') or '').strip()
+            cname = p[1].strip()
+            fname = p[2].strip()
+            lname = p[3].strip()
             name = cname or f'{fname} {lname}'.strip() or lname or 'Player'
-            ovr = safe_int(p.get('overall_rating'), 62)
-            pos = (p.get('position') or 'CM').strip()
-            pace = safe_int(p.get('pace'), ovr)
-            sho = safe_int(p.get('shooting'), ovr - 5)
-            pas = safe_int(p.get('passing'), ovr - 3)
-            dri = safe_int(p.get('dribbling'), ovr - 2)
-            defn = safe_int(p.get('defending'), max(25, ovr - 12))
-            phy = safe_int(p.get('physicality'), ovr - 2)
-            left_foot = 1 if p.get('preferred_foot') == 'Left' else 0
-            alt = (p.get('alternate_positions') or '').strip()
+            ovr = safe_int(p[4], 62)
+            pos = p[5].strip() or 'CM'
+            pace = safe_int(p[18], ovr)
+            sho = safe_int(p[19], ovr - 5)
+            pas = safe_int(p[20], ovr - 3)
+            dri = safe_int(p[21], ovr - 2)
+            defn = safe_int(p[22], max(25, ovr - 12))
+            phy = safe_int(p[23], ovr - 2)
+            left_foot = 1 if p[11].strip() == 'Left' else 0
+            alt = p[6].strip()
             compact_players.append([name, pos, ovr, pace, sho, pas, dri, defn, phy, left_foot, alt])
 
         top11 = sorted(compact_players, key=lambda x: -x[2])[:11]

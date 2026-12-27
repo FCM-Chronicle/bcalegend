@@ -60,7 +60,7 @@ export const DRILLS: DrillConfig[] = [
     name: '스킬 드리블 서킷',
     shortName: '드리블 서킷',
     difficulty: '상급',
-    description: '커브형 9개 콘 코스! 헛다리(L)·치달(K)·룰렛(,)·라 크로케타(.)로 돌파한 뒤 마무리 슛!',
+    description: '커브형 9개 콘 코스! 헛다리(X)·치달(Z)·룰렛(1)·크로케타(2)로 돌파한 뒤 마무리 슛!',
     playerStart: { x: 4.5, z: 13.8 },
     ballStart: { x: 4.0, z: 12.1 },
     cones: [
@@ -136,7 +136,7 @@ export const DRILLS: DrillConfig[] = [
     name: '수비수 돌파 & 골키퍼',
     shortName: '수비+골키퍼',
     difficulty: '상급',
-    description: '압박하는 AI 수비수를 헛다리(L)·치달(K)·레인보우(\') 등으로 제치고 AI 골키퍼까지 뚫으세요!',
+    description: '압박하는 AI 수비수를 헛다리(X)·치달(Z)·레인보우(5) 등으로 제치고 AI 골키퍼까지 뚫으세요!',
     playerStart: { x: 0, z: 0.2 },
     ballStart: { x: 0, z: -1.6 },
     cones: [

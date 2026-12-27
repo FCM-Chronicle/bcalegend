@@ -19,79 +19,79 @@ export interface SkillMoveMeta {
 export const SKILL_MOVES: SkillMoveMeta[] = [
   {
     id: 'roulette',
-    keyLabel: ',',
-    code: 'Comma',
+    keyLabel: '1',
+    code: 'Digit1',
     name: '룰렛 (Roulette)',
     shortName: '룰렛',
     duration: 0.48,
     cooldown: 0.3,
-    staminaCost: 0.13,
+    staminaCost: 0.23,
     styleXp: 15,
   },
   {
     id: 'croqueta',
-    keyLabel: '.',
-    code: 'Period',
+    keyLabel: '2',
+    code: 'Digit2',
     name: '라 크로케타 (La Croqueta)',
-    shortName: '라 크로케타',
+    shortName: '크로케타',
     duration: 0.38,
     cooldown: 0.24,
-    staminaCost: 0.1,
+    staminaCost: 0.2,
     styleXp: 12,
   },
   {
     id: 'elastico',
-    keyLabel: '/',
-    code: 'Slash',
+    keyLabel: '3',
+    code: 'Digit3',
     name: '플립플랩 (Elastico)',
     shortName: '플립플랩',
     duration: 0.44,
     cooldown: 0.28,
-    staminaCost: 0.12,
+    staminaCost: 0.22,
     styleXp: 16,
   },
   {
     id: 'ronaldo_chop',
-    keyLabel: ';',
-    code: 'Semicolon',
+    keyLabel: '4',
+    code: 'Digit4',
     name: '호날두 촙 (Ronaldo Chop)',
     shortName: '호날두 촙',
     duration: 0.42,
     cooldown: 0.28,
-    staminaCost: 0.12,
+    staminaCost: 0.22,
     styleXp: 16,
   },
   {
     id: 'rainbow',
-    keyLabel: "'",
-    code: 'Quote',
+    keyLabel: '5',
+    code: 'Digit5',
     name: '레인보우 플릭 (Rainbow Flick)',
     shortName: '레인보우',
     duration: 0.54,
     cooldown: 0.45,
-    staminaCost: 0.16,
+    staminaCost: 0.28,
     styleXp: 20,
   },
   {
     id: 'knock_on',
-    keyLabel: 'K',
-    code: 'KeyK',
+    keyLabel: 'Z',
+    code: 'KeyZ',
     name: '치달 (Knock-on Sprint)',
     shortName: '치달',
     duration: 0.4,
-    cooldown: 0.35,
-    staminaCost: 0.14,
+    cooldown: 0.45,
+    staminaCost: 0.32,
     styleXp: 14,
   },
   {
     id: 'stepover',
-    keyLabel: 'L',
-    code: 'KeyL',
+    keyLabel: 'X',
+    code: 'KeyX',
     name: '헛다리 (Stepover)',
     shortName: '헛다리',
     duration: 0.46,
     cooldown: 0.25,
-    staminaCost: 0.11,
+    staminaCost: 0.21,
     styleXp: 15,
   },
 ];
@@ -147,6 +147,10 @@ export class SkillMoveSystem {
     return this.activeMeta?.name ?? null;
   }
 
+  get activeSide(): 1 | -1 {
+    return this.side;
+  }
+
   get cooldownRatio(): number {
     if (!this.activeMeta && this.cooldownTimer <= 0) return 0;
     return Math.min(1, Math.max(0, this.cooldownTimer / 0.45));
@@ -191,8 +195,8 @@ export class SkillMoveSystem {
     }
 
     const meta = getSkillMeta(id);
-    if (player.stamina < meta.staminaCost * 0.65) {
-      return { ok: false, reason: '스태미나가 부족합니다' };
+    if (player.exhausted || player.stamina < meta.staminaCost + 0.04) {
+      return { ok: false, reason: '체력이 부족합니다! (잠시 걸어서 회복)' };
     }
 
     // Determine lateral cut direction (respects A/D strafe, else alternates!)
@@ -271,22 +275,21 @@ export class SkillMoveSystem {
 
     let pFwd = 0;
     let pRight = 0;
-    let bFwd = 1.55;
+    let bFwd = BALL.DRIBBLE_LEAD;
     let bRight = 0;
     let bY = BALL.RADIUS;
 
     switch (this.activeMeta.id) {
       case 'roulette': {
-        // Maradona 360° Roulette: full smooth spin + close drag around the body + forward burst
-        pFwd = easeOut * 3.1 * burst;
-        pRight = Math.sin(t * Math.PI) * 0.42 * s;
+        // Maradona 360° Roulette: ball stays tightly under feet during the full spin!
+        pFwd = easeOut * 2.65 * burst;
+        pRight = Math.sin(t * Math.PI) * 0.32 * s;
 
-        // Ball orbits cleanly from front -> opposite side -> back foot -> burst ahead
         const orbit = easeInOut * Math.PI * 2;
-        const radius = 0.62 + easeOut * 1.1;
-        bFwd = pFwd + Math.cos(orbit) * (0.65 + t * 0.9);
-        bRight = pRight - Math.sin(orbit) * radius * s * (1 - t * 0.72);
-        bY = BALL.RADIUS + Math.sin(t * Math.PI) * 0.08;
+        const radius = 0.36 + easeOut * 0.16;
+        bFwd = pFwd + Math.cos(orbit) * (0.40 + t * 0.20);
+        bRight = pRight - Math.sin(orbit) * radius * s * (1 - t * 0.68);
+        bY = BALL.RADIUS + Math.sin(t * Math.PI) * 0.05;
 
         this.cameraOffset.yaw = easeInOut * Math.PI * 2 * s;
         this.cameraOffset.roll = Math.sin(t * Math.PI) * 0.08 * s;
@@ -297,28 +300,27 @@ export class SkillMoveSystem {
       }
 
       case 'croqueta': {
-        // La Croqueta: snappy sideways double-touch across body, dodging cones cleanly!
+        // La Croqueta: tight sideways shift directly in front of player boots!
         const lateralSnap = Math.sin(Math.min(1, t * 1.2) * (Math.PI / 2));
         pFwd = easeOut * 2.55 * burst;
-        pRight = lateralSnap * 1.45 * s;
+        pRight = lateralSnap * 1.58 * s;
 
-        // Ball whips across sideways first, then bursts straight ahead
-        const ballLat = t < 0.48
-          ? (t / 0.48) * 1.48 * s
-          : (1.48 + (t - 0.48) * 0.1) * s;
-        bFwd = pFwd + 1.42 + t * 0.35;
-        bRight = ballLat;
-        bY = BALL.RADIUS + Math.sin(t * Math.PI * 2) * 0.045;
+        const ballLeadLat = t < 0.48
+          ? (t / 0.48) * 0.4 * s
+          : (1 - (t - 0.48) / 0.52) * 0.4 * s;
+        bFwd = pFwd + 0.56 + t * 0.16;
+        bRight = pRight + ballLeadLat;
+        bY = BALL.RADIUS + Math.sin(t * Math.PI * 2) * 0.04;
 
-        this.cameraOffset.yaw = Math.sin(t * Math.PI) * -0.1 * s;
-        this.cameraOffset.roll = Math.sin(t * Math.PI) * -0.11 * s;
-        this.cameraOffset.height = Math.sin(t * Math.PI) * 0.05;
-        this.cameraOffset.fovBoost = Math.sin(t * Math.PI) * 3.8;
+        this.cameraOffset.yaw = Math.sin(t * Math.PI) * -0.14 * s;
+        this.cameraOffset.roll = Math.sin(t * Math.PI) * -0.16 * s;
+        this.cameraOffset.height = Math.sin(t * Math.PI) * 0.06;
+        this.cameraOffset.fovBoost = Math.sin(t * Math.PI) * 5.2;
         break;
       }
 
       case 'elastico': {
-        // Flip-Flap (Elastico): fast fake OUT to one side, then lightning whip IN opposite side!
+        // Flip-Flap (Elastico): ball hugs the boot closely through the fake-out & whip-in!
         const fakeOut = t < 0.44
           ? Math.sin((t / 0.44) * (Math.PI / 2))
           : Math.cos(((t - 0.44) / 0.56) * Math.PI);
@@ -326,42 +328,41 @@ export class SkillMoveSystem {
           ? 0
           : Math.pow((t - 0.44) / 0.56, 0.72);
 
-        pFwd = easeOut * 3.05 * burst;
-        pRight = (fakeOut * 0.42 - snapIn * 1.22) * s;
+        pFwd = easeOut * 3.0 * burst;
+        pRight = (fakeOut * 0.44 - snapIn * 1.38) * s;
 
-        bFwd = pFwd + 1.52 + t * 0.35;
-        bRight = (fakeOut * 1.18 - snapIn * 1.55) * s;
-        bY = BALL.RADIUS + Math.sin(Math.min(1, t * 2) * Math.PI) * 0.06;
+        bFwd = pFwd + 0.58 + t * 0.18;
+        bRight = pRight + (fakeOut * 0.42 - snapIn * 0.34) * s;
+        bY = BALL.RADIUS + Math.sin(Math.min(1, t * 2) * Math.PI) * 0.05;
 
-        this.cameraOffset.yaw = (snapIn * 0.16 - fakeOut * 0.09) * s;
-        this.cameraOffset.roll = (snapIn * 0.12 - fakeOut * 0.1) * s;
-        this.cameraOffset.fovBoost = Math.sin(t * Math.PI) * 5.2;
+        this.cameraOffset.yaw = (snapIn * 0.22 - fakeOut * 0.13) * s;
+        this.cameraOffset.roll = (snapIn * 0.16 - fakeOut * 0.14) * s;
+        this.cameraOffset.fovBoost = Math.sin(t * Math.PI) * 6.5;
         break;
       }
 
       case 'ronaldo_chop': {
-        // Ronaldo Chop: mid-stride hop, crisp 50° diagonal heel cut behind standing leg!
+        // Ronaldo Chop: crisp diagonal heel cut staying within close dribble reach!
         const hop = Math.sin(t * Math.PI);
         const cutCurve = Math.pow(t, 0.85);
-        pFwd = easeOut * 2.15 * burst;
-        pRight = cutCurve * 1.75 * s;
+        pFwd = easeOut * 2.2 * burst;
+        pRight = cutCurve * 1.85 * s;
 
-        // Sharp instant lateral chop right as player jumps
-        bFwd = pFwd + (1.28 + cutCurve * 0.42);
-        bRight = (0.15 + Math.pow(t, 0.62) * 1.95) * s;
+        bFwd = pFwd + (0.52 + cutCurve * 0.18);
+        bRight = pRight + (0.06 + (1 - cutCurve) * 0.32) * s;
         bY = BALL.RADIUS + hop * 0.12;
 
-        this.cameraOffset.height = hop * 0.22;
-        this.cameraOffset.roll = hop * -0.14 * s;
-        this.cameraOffset.yaw = cutCurve * -0.22 * s; // glances toward diagonal cut exit
-        this.cameraOffset.fovBoost = hop * 4.2;
+        this.cameraOffset.height = hop * 0.3;
+        this.cameraOffset.roll = hop * -0.18 * s;
+        this.cameraOffset.yaw = cutCurve * -0.26 * s;
+        this.cameraOffset.fovBoost = hop * 5.5;
         break;
       }
 
       case 'rainbow': {
-        // Rainbow Flick: dip & heel flick launching ball HIGH over front cones in a soaring arc!
+        // Rainbow Flick: dip & heel clamp tightly between heels before soaring arc!
         const arc = Math.sin(t * Math.PI);
-        pFwd = easeOut * 3.15 * burst;
+        pFwd = easeOut * 2.95 * burst;
         pRight = 0;
 
         this.cameraOffset.pitch = t < 0.28
@@ -370,20 +371,18 @@ export class SkillMoveSystem {
         this.cameraOffset.height = arc * 0.14;
         this.cameraOffset.fovBoost = arc * 5.5;
 
-        // Launch real parabolic ball trajectory at t = 0.22 so physics takes over cleanly over cones!
         if (!this.rainbowLaunched && t >= 0.22) {
           this.rainbowLaunched = true;
           const speed = this.sprintBoost ? 10.6 : 9.1;
           ball.vel.set(this.fwd.x * speed, 7.6, this.fwd.z * speed);
-          ball.spin.set(this.fwd.z * -14, 0, this.fwd.x * 14); // authentic backspin
+          ball.spin.set(this.fwd.z * -14, 0, this.fwd.x * 14);
           ball.kickCooldown = 0.34;
         }
 
         if (!this.rainbowLaunched) {
-          // Pull ball slightly back right between heels before flick!
-          bFwd = pFwd + (1.35 - (t / 0.22) * 0.95);
+          bFwd = pFwd + (0.56 - (t / 0.22) * 0.44);
           bRight = 0;
-          bY = BALL.RADIUS + (t / 0.22) * 0.28;
+          bY = BALL.RADIUS + (t / 0.22) * 0.22;
         } else {
           overrideBall = false;
         }
@@ -399,7 +398,6 @@ export class SkillMoveSystem {
         this.cameraOffset.pitch = Math.sin(t * Math.PI) * -0.04;
         this.cameraOffset.height = Math.sin(t * Math.PI * 2) * 0.045;
 
-        // Immediately launch ball straight ahead fast along the turf/diagonal!
         if (!this.rainbowLaunched && t >= 0.08) {
           this.rainbowLaunched = true;
           const speed = this.sprintBoost ? 14.5 : 12.6;
@@ -414,7 +412,7 @@ export class SkillMoveSystem {
         }
 
         if (!this.rainbowLaunched) {
-          bFwd = pFwd + 1.45;
+          bFwd = pFwd + BALL.DRIBBLE_LEAD;
           bRight = 0;
           bY = BALL.RADIUS;
         } else {
@@ -424,18 +422,17 @@ export class SkillMoveSystem {
       }
 
       case 'stepover': {
-        // 헛다리 (Stepover / Scissors): rapid left-right body sway over stationary/rolling ball, then sharp explosive exit!
+        // 헛다리 (Stepover / Scissors): ball stays right under the weaving feet, then bursts out tightly!
         const swayPhase = t < 0.62 ? t / 0.62 : 1;
         const exitPhase = t < 0.62 ? 0 : (t - 0.62) / 0.38;
-        const feintSway = Math.sin(swayPhase * Math.PI * 2) * 0.55 * s;
+        const feintSway = Math.sin(swayPhase * Math.PI * 2) * 0.42 * s;
 
-        pFwd = (t * 1.15 + Math.pow(exitPhase, 0.8) * 2.25) * burst;
-        pRight = feintSway * (1 - exitPhase * 0.4) + Math.pow(exitPhase, 0.85) * 1.18 * s;
+        pFwd = (t * 1.15 + Math.pow(exitPhase, 0.8) * 2.15) * burst;
+        pRight = feintSway * (1 - exitPhase * 0.4) + Math.pow(exitPhase, 0.85) * 1.02 * s;
 
-        // Ball rolls gently during scissor weave, then bursts diagonally out!
-        bFwd = pFwd + 1.48 + exitPhase * 0.38;
-        bRight = Math.pow(exitPhase, 0.85) * 1.18 * s;
-        bY = BALL.RADIUS + Math.sin(exitPhase * Math.PI) * 0.05;
+        bFwd = pFwd + 0.56 + exitPhase * 0.18;
+        bRight = pRight * 0.35 + Math.pow(exitPhase, 0.85) * 0.62 * s;
+        bY = BALL.RADIUS + Math.sin(exitPhase * Math.PI) * 0.04;
 
         this.cameraOffset.roll = feintSway * -0.15 + Math.sin(exitPhase * Math.PI) * 0.08 * s;
         this.cameraOffset.yaw = Math.sin(swayPhase * Math.PI * 2) * 0.09 * s;
@@ -445,16 +442,17 @@ export class SkillMoveSystem {
       }
     }
 
-    // Apply player lunge motion
+    // Apply player lunge motion (preserving lateral pRight velocity!)
     player.pos.set(
       this.startPlayerPos.x + this.fwd.x * pFwd + this.right.x * pRight,
       0,
       this.startPlayerPos.z + this.fwd.z * pFwd + this.right.z * pRight
     );
+    const invEl = 0.65 / Math.max(0.05, this.elapsed);
     player.vel.set(
-      this.fwd.x * (pFwd / Math.max(0.05, this.elapsed)) * 0.65,
+      (this.fwd.x * pFwd + this.right.x * pRight) * invEl,
       0,
-      this.fwd.z * (pFwd / Math.max(0.05, this.elapsed)) * 0.65
+      (this.fwd.z * pFwd + this.right.z * pRight) * invEl
     );
 
     if (overrideBall) {
@@ -469,6 +467,10 @@ export class SkillMoveSystem {
           (ball.pos.y - this.prevBallPos.y) / dt,
           (ball.pos.z - this.prevBallPos.z) / dt
         );
+        const bSpd = ball.vel.length();
+        if (bSpd > BALL.MAX_SPEED) {
+          ball.vel.multiplyScalar(BALL.MAX_SPEED / bSpd);
+        }
       }
     }
 

@@ -157,7 +157,13 @@ export function createNetTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export type SkyPreset = 'day' | 'sunset' | 'night' | 'incursion';
+
 export function createSkyTexture(): THREE.CanvasTexture {
+  return createSkyTextureForPreset('day');
+}
+
+export function createSkyTextureForPreset(preset: SkyPreset): THREE.CanvasTexture {
   const width = 512;
   const height = 512;
   const canvas = document.createElement('canvas');
@@ -166,26 +172,144 @@ export function createSkyTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0.0, COLORS.SKY_TOP);
-  grad.addColorStop(0.32, COLORS.SKY_MID);
-  grad.addColorStop(0.51, '#b6d2e8');
-  grad.addColorStop(0.58, COLORS.SKY_HORIZON);
-  grad.addColorStop(0.68, '#d9e3cf');
-  grad.addColorStop(1.0, '#78986b');
+  if (preset === 'sunset') {
+    grad.addColorStop(0.0, '#1f2347');
+    grad.addColorStop(0.28, '#5f2f58');
+    grad.addColorStop(0.46, '#c44d3e');
+    grad.addColorStop(0.56, '#f48c42');
+    grad.addColorStop(0.65, '#ffd085');
+    grad.addColorStop(1.0, '#5a3a28');
+  } else if (preset === 'night') {
+    grad.addColorStop(0.0, '#040814');
+    grad.addColorStop(0.32, '#0a1428');
+    grad.addColorStop(0.52, '#132440');
+    grad.addColorStop(0.62, '#1a2f4a');
+    grad.addColorStop(1.0, '#0c161e');
+  } else if (preset === 'incursion') {
+    // Deep dusk indigo-slate sky with restrained crimson-amber horizon (not oversaturated red)
+    grad.addColorStop(0.0, '#0a0d16');
+    grad.addColorStop(0.26, '#171929');
+    grad.addColorStop(0.46, '#2d1e2b');
+    grad.addColorStop(0.58, '#542d32');
+    grad.addColorStop(0.68, '#7c463d');
+    grad.addColorStop(1.0, '#1c1820');
+  } else {
+    grad.addColorStop(0.0, COLORS.SKY_TOP);
+    grad.addColorStop(0.32, COLORS.SKY_MID);
+    grad.addColorStop(0.51, '#b6d2e8');
+    grad.addColorStop(0.58, COLORS.SKY_HORIZON);
+    grad.addColorStop(0.68, '#d9e3cf');
+    grad.addColorStop(1.0, '#78986b');
+  }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Soft wispy high-altitude clouds
-  ctx.fillStyle = 'rgba(255, 250, 242, 0.28)';
-  for (let i = 0; i < 26; i++) {
+  if (preset === 'night') {
+    // Crisp stadium night stars
+    for (let i = 0; i < 220; i++) {
+      const sx = Math.random() * width;
+      const sy = Math.random() * height * 0.54;
+      const r = Math.random() < 0.85 ? 0.9 : 1.7;
+      ctx.fillStyle = `rgba(235, 244, 255, ${0.4 + Math.random() * 0.55})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Atmospheric wispy clouds tailored per sky mood
+  const cloudColor =
+    preset === 'sunset'
+      ? 'rgba(255, 196, 138, 0.34)'
+      : preset === 'night'
+        ? 'rgba(130, 160, 210, 0.10)'
+        : preset === 'incursion'
+          ? 'rgba(186, 138, 132, 0.16)'
+          : 'rgba(255, 250, 242, 0.28)';
+  ctx.fillStyle = cloudColor;
+  const cloudCount = preset === 'incursion' ? 38 : 26;
+  for (let i = 0; i < cloudCount; i++) {
     const cx = Math.random() * width;
-    const cy = height * (0.28 + Math.random() * 0.2);
-    const rx = 28 + Math.random() * 68;
-    const ry = 4 + Math.random() * 9;
+    const cy = height * ((preset === 'incursion' ? 0.18 : 0.28) + Math.random() * 0.25);
+    const rx = 28 + Math.random() * 76;
+    const ry = 4 + Math.random() * (preset === 'incursion' ? 14 : 9);
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  if (preset === 'incursion') {
+    // Subtle distant stars + faint dusk dust motes
+    for (let i = 0; i < 60; i++) {
+      ctx.fillStyle = `rgba(220, 195, 190, ${0.18 + Math.random() * 0.28})`;
+      ctx.fillRect(Math.random() * width, Math.random() * height * 0.52, 1.4, 1.4);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Procedural ominous alternate Earth texture for the Settings-only Incursion sky! */
+export function createIncursionEarthTexture(): THREE.CanvasTexture {
+  const width = 512;
+  const height = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+
+  // Misty twilight blue-slate ocean base (reads naturally as a ghostly alternate Earth)
+  const oceanGrad = ctx.createLinearGradient(0, 0, 0, height);
+  oceanGrad.addColorStop(0.0, '#1c2b3e');
+  oceanGrad.addColorStop(0.5, '#2b435e');
+  oceanGrad.addColorStop(1.0, '#152233');
+  ctx.fillStyle = oceanGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Stylized alternate Earth continents in muted slate-olive & dusty ochre
+  ctx.fillStyle = '#526558';
+  const blobs: Array<[number, number, number, number, number]> = [
+    [110, 92, 58, 34, 0.25],
+    [145, 162, 32, 46, -0.2],
+    [265, 86, 68, 30, -0.15],
+    [292, 148, 44, 52, 0.1],
+    [390, 96, 56, 36, 0.2],
+    [418, 178, 28, 22, -0.1],
+  ];
+  for (const [cx, cy, rx, ry, rot] of blobs) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, rot, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(210, 225, 235, 0.22)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Soft atmospheric white-silver cloud swirls across the alternate Earth
+  ctx.fillStyle = 'rgba(228, 236, 245, 0.34)';
+  for (let i = 0; i < 36; i++) {
+    ctx.beginPath();
+    ctx.ellipse(
+      Math.random() * width,
+      Math.random() * height,
+      24 + Math.random() * 64,
+      5 + Math.random() * 10,
+      (Math.random() - 0.5) * 0.4,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
+
+  // Subtle dark terminator crescent shadow on lower-right side
+  const shade = ctx.createRadialGradient(width * 0.34, height * 0.35, 30, width * 0.55, height * 0.55, width * 0.62);
+  shade.addColorStop(0.0, 'rgba(200, 220, 240, 0.08)');
+  shade.addColorStop(0.65, 'rgba(10, 14, 24, 0.22)');
+  shade.addColorStop(1.0, 'rgba(8, 10, 18, 0.72)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, width, height);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

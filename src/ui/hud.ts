@@ -8,7 +8,7 @@ import {
   type PreferredFoot,
   type PreferredPosition,
 } from '../core/profile';
-import type { DrillConfig, DrillId, HudSnapshot, SkillMoveId } from '../core/types';
+import type { DrillConfig, DrillId, HudSnapshot, MatchPlayStyle, SkillMoveId } from '../core/types';
 import { DRILLS } from '../data/drills';
 import { SKILL_MOVES } from '../systems/skillMoves';
 import {
@@ -23,32 +23,75 @@ import {
   buildClubFormation,
 } from '../data/realTeams';
 import {
+  calcCounterOfferChance,
   formatMoneyK,
+  getAgePhaseInfo,
   getCoachCampCostK,
+  getExtraTrainingCostK,
+  getIncomingOffers,
   getNextUserFixture,
+  getOwnedItemBonuses,
+  getPromotionRelegationInfo,
+  getRecoveryCareCostK,
+  getSkillSessionCostK,
+  getSortedAssisters,
   getSortedScorers,
   getSortedStandings,
+  getSquadRoleInfo,
   getStatUpgradeCost,
-  getTransferOffers,
   getTransferWindowStatus,
   getUserRank,
   getUserTeamFixtures,
   MAX_COACH_CAMPS_PER_SEASON,
+  MAX_EXTRA_TRAININGS_PER_ROUND,
+  MAX_SKILL_SESSIONS_PER_SEASON,
+  SHOP_ITEMS,
 } from '../core/career';
+import { formatSaveTimestamp, type SaveSlotSummary } from '../core/saveManager';
+import { icon } from './icons';
 
 interface HudCallbacks {
   onStartDrill: (id: DrillId) => void;
   onStartMatch: () => void;
   onStartLeagueMatch: () => void;
+  onSetMatchPlayStyle: (style: MatchPlayStyle) => void;
+  onStartSecondHalf: () => void;
   onQuickSim: () => void;
   onDismissSeasonSummary: () => void;
   onAllocateStat: (stat: 'dribble' | 'shooting' | 'speed' | 'control') => void;
   onBuyCoachCamp: () => void;
+  onBuyExtraTraining: () => void;
+  onBuyRecoveryCare: () => void;
+  onBuySkillSession: () => void;
+  onBuyShopItem: (itemId: string) => void;
+  onEquipBootItem: (itemId: string) => void;
   onAcceptTransfer: (clubId: string) => void;
+  onCounterOffer: (clubId: string) => void;
+  onRenewContract: () => void;
   onNextSeason: () => void;
   onResetCareer: () => void;
+  onCheatOvr88: () => void;
+  onSkipCutscene: () => void;
+  onExportSave: () => string;
+  onImportSave: (rawText: string) => { ok: boolean; message: string };
+  onGetSaveSlots: () => Array<SaveSlotSummary | null>;
+  onSaveSlot: (slotIndex: number) => SaveSlotSummary;
+  onLoadSlot: (slotIndex: number) => boolean;
+  onDeleteSlot: (slotIndex: number) => void;
+  onSetMouseSensitivity: (sens: number) => void;
+  onSetSkyPreset: (preset: 'day' | 'sunset' | 'night' | 'incursion') => void;
+  onSetWeatherPreset: (preset: 'clear' | 'rain' | 'snow' | 'fog') => void;
+  onSetGraphicsQuality: (tier: 'low' | 'medium' | 'high') => void;
+  onDevPreviewCutscene: (kind: 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire' | 'treble') => void;
+  onDevSetStadiumTier: (tier: 'low' | 'mid' | 'elite') => void;
+  onDevBumpAge: (delta: number) => void;
+  onRetire: () => void;
   onCallPass: () => void;
+  onTriggerRun: () => void;
   onLoftPass: () => void;
+  onTackle: () => void;
+  onCelebrate: (move: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point') => void;
+  onSkipPostGoal: () => void;
   onSaveProfile: (profile: PlayerProfile) => void;
   onSelectDrill: (id: DrillId) => void;
   onResume: () => void;
@@ -61,6 +104,9 @@ interface HudCallbacks {
   onSkill: (id: SkillMoveId) => void;
   onVirtualMove: (x: number, y: number) => void;
   onVirtualShoot: (pressed: boolean) => void;
+  onVirtualLoft: (pressed: boolean) => void;
+  onPromoteShootToLoft: () => void;
+  onCancelVirtualShoot: () => void;
   onVirtualCurve: (dir: number) => void;
   onVirtualSprint: (pressed: boolean) => void;
 }
@@ -90,6 +136,7 @@ export class GameHud {
   private pauseOverlay!: HTMLElement;
   private goalOverlay!: HTMLElement;
   private completeOverlay!: HTMLElement;
+  private cutsceneOverlay!: HTMLElement;
   private drillListEl!: HTMLElement;
   private menuStatsEl!: HTMLElement;
 
@@ -99,8 +146,21 @@ export class GameHud {
   private hudCones!: HTMLElement;
   private hudGoals!: HTMLElement;
   private hudOvr!: HTMLElement;
+  private hudRating!: HTMLElement;
+  private hudRatingNum!: HTMLElement;
+  private hudRatingFill!: HTMLElement;
+  private hudCards!: HTMLElement;
+  private ratingDeltaPop!: HTMLElement;
+  private ratingFeedEl!: HTMLElement;
+  private lastRatingEventId = -1;
+  private lastRenderedRating: number | null = null;
+  private ratingBumpTimer: number | null = null;
+  private ratingFeedItems: Array<{ id: number; delta: number; label: string; expiresAt: number }> = [];
+  private ratingDeltaTimer: number | null = null;
   private hudPoss!: HTMLElement;
   private damageVignette!: HTMLElement;
+  private possessionVignette!: HTMLElement;
+  private possFocusBadge!: HTMLElement;
   private radarCanvas!: HTMLCanvasElement;
   private radarCtx!: CanvasRenderingContext2D;
   private chargeWrap!: HTMLElement;
@@ -111,37 +171,122 @@ export class GameHud {
   private ballArrow!: HTMLElement;
   private crosshair!: HTMLElement;
   private toastEl!: HTMLElement;
+  private celebHud!: HTMLElement;
+  private celebTitle!: HTMLElement;
+  private celebMeta!: HTMLElement;
+  private replayHud!: HTMLElement;
+  private replayGoalTag!: HTMLElement;
+  private halftimeHud!: HTMLElement;
+  private halftimeScore!: HTMLElement;
+  private volleyRingEl!: HTMLElement;
+  private volleyOuterEl!: HTMLElement;
+  private clutchVignetteEl!: HTMLElement;
+  private hlIntroEl!: HTMLElement;
+  private hlIntroMinEl!: HTMLElement;
+  private hlIntroTitleEl!: HTMLElement;
+  private hlIntroSubEl!: HTMLElement;
+  private hlIntroCountEl!: HTMLElement;
+  private selectedPlayStyle: MatchPlayStyle = 'full';
   private muteBtn!: HTMLButtonElement;
   private touchLayer!: HTMLElement;
   private touchToggleBtn!: HTMLButtonElement;
+  private touchShootRing!: SVGCircleElement;
+  private touchShootMain!: HTMLElement;
+  private touchShootSub!: HTMLElement;
+  private isSwipingShoot = false;
   private profileOverlay!: HTMLElement;
   private squadOverlay!: HTMLElement;
   private seasonOverlay!: HTMLElement;
+  private saveOverlay!: HTMLElement;
+  private devOverlay!: HTMLElement;
+  private saveFileInput!: HTMLInputElement;
+  private pointerLockPill!: HTMLElement;
+  private pauseSensSlider!: HTMLInputElement;
+  private pauseSensVal!: HTMLElement;
   private msbHomeLabel!: HTMLElement;
   private selOppLeague!: HTMLSelectElement;
   private selOppClub!: HTMLSelectElement;
   private showTouchControls: boolean;
+  private saveStatusMessage = '';
+  private saveStatusTone: 'good' | 'warn' | 'info' = 'info';
 
   private selectedDrillId: DrillId = DRILLS[0].id;
   private lastPhase: HudSnapshot['phase'] | null = null;
+  private lastMenuStatsHtml = '';
+  private lastDrillNameHtml = '';
+  private lastPossHtml = '';
+  private lastCardsHtml = '';
+  private lastRatingFeedHtml = '';
+  private lastMsbHomeHtml = '';
   private joystickPointerId: number | null = null;
   private joystickOrigin = { x: 0, y: 0 };
+  private joystickAutoSprint = false;
+  private sprintHeld = false;
+  private sprintPointerId: number | null = null;
+  private loftPointerId: number | null = null;
+
+  private escapeHtml(raw: string): string {
+    return raw
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
   private shootPointerId: number | null = null;
   private shootOriginX = 0;
+  private shootOriginY = 0;
+  private shootLoftSwipe = false;
+  private shootRunSwipe = false;
+  private skillPointerId: number | null = null;
+  private skillOriginX = 0;
+  private skillOriginY = 0;
+  private skillSwipeDir: SkillMoveId | null = null;
+  private selectedQuickSkillId: SkillMoveId = (() => {
+    try {
+      const saved = localStorage.getItem('striker_quick_skill_v1') as SkillMoveId | null;
+      if (saved && SKILL_MOVES.some((sk) => sk.id === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'roulette';
+  })();
+
+  private setQuickSkillId(id: SkillMoveId): void {
+    this.selectedQuickSkillId = id;
+    try {
+      localStorage.setItem('striker_quick_skill_v1', id);
+    } catch {
+      // ignore
+    }
+    const meta = SKILL_MOVES.find((sk) => sk.id === id);
+    const skillSubEl = this.root.querySelector('#touch-skill-sub');
+    if (skillSubEl && meta) {
+      skillSubEl.textContent = meta.shortName;
+    }
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-skill-chips [data-quick-skill], #modal-skill-chips [data-quick-skill]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.quickSkill === id);
+    });
+  }
   private latestProfile: PlayerProfile | null = null;
   private draftProfile: PlayerProfile | null = null;
   private initialProfileShown = false;
   private selectedOppLeague = 'K League 1';
-  private activeHubTab: 'home' | 'grow' | 'table' | 'train' | 'transfer' = 'home';
-  private seasonSubTab: 'standings' | 'fixtures' | 'scorers' | 'history' = 'standings';
+  private counterOfferLeague = 'Premier League';
+  private counterOfferClubId = '';
+  private activeHubTab: 'home' | 'grow' | 'table' | 'train' | 'shop' | 'transfer' = 'home';
+  private seasonSubTab: 'standings' | 'fixtures' | 'scorers' | 'assists' | 'history' = 'standings';
   private latestSnapshot: HudSnapshot | null = null;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
     this.callbacks = callbacks;
     this.showTouchControls =
-      window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+      window.matchMedia('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
 
+    document.body.classList.toggle('mobile-touch', this.showTouchControls);
     this.renderShell();
     this.bindEvents();
   }
@@ -150,40 +295,51 @@ export class GameHud {
     this.root.innerHTML = `
       <!-- IN-GAME HUD -->
       <div id="play-hud" class="play-hud hidden">
+        <div id="possession-vignette" class="possession-vignette"></div>
         <div id="damage-vignette" class="damage-vignette"></div>
         <div class="hud-top-left">
           <div class="scoreboard">
             <div class="sb-cell sb-title">
-              <span class="sb-kicker">TRAINING</span>
+              <span class="sb-kicker">훈련</span>
               <strong id="hud-drill-name">기초 슬라럼</strong>
             </div>
             <div class="sb-cell">
-              <span class="sb-kicker">TIME</span>
+              <span class="sb-kicker">시간</span>
               <span id="hud-timer" class="sb-num">0:00.0</span>
             </div>
             <div class="sb-cell" id="hud-cones-cell">
-              <span class="sb-kicker">CONES</span>
+              <span class="sb-kicker">콘</span>
               <span id="hud-cones" class="sb-num">0/5</span>
             </div>
             <div class="sb-cell">
-              <span class="sb-kicker">GOALS</span>
+              <span class="sb-kicker">득점</span>
               <span id="hud-goals" class="sb-num">0/3</span>
             </div>
           </div>
           <div class="hud-pill-row">
             <div class="mini-stat-pill" id="hud-ovr">LV 1 · OVR 64</div>
-            <div class="mini-stat-pill poss-pill hidden" id="hud-poss">● 경합</div>
+            <div class="mini-stat-pill rating-pill hidden" id="hud-rating">
+              <span class="rp-label">평점</span>
+              <strong id="hud-rating-num" class="rp-num">6.0</strong>
+              <span class="rp-track"><span id="hud-rating-fill" class="rp-fill"></span></span>
+            </div>
+            <div class="mini-stat-pill cards-pill hidden" id="hud-cards"></div>
+            <div class="mini-stat-pill poss-pill hidden" id="hud-poss"><span class="status-dot"></span><span>경합</span></div>
           </div>
+          <div id="rating-delta-pop" class="rating-delta-pop hidden"></div>
+          <div id="rating-feed" class="rating-feed hidden"></div>
         </div>
 
         <div class="hud-top-right">
           <canvas id="radar-canvas" width="136" height="164" class="radar-canvas"></canvas>
           <div class="hud-icon-row">
+            <button id="btn-tackle" class="icon-btn" title="태클 / 볼 탈취 (V)">태클 V</button>
             <button id="btn-call-pass" class="icon-btn hidden" title="패스 요청 (F)">패스 F</button>
-            <button id="btn-recall" class="icon-btn" title="공 가져오기 (R)">공</button>
+            <button id="btn-trigger-run" class="icon-btn hidden" title="동료 침투 요청 (T)">침투 T</button>
+            <button id="btn-recall" class="icon-btn" title="공 가져오기">공</button>
             <button id="btn-touch-toggle" class="icon-btn" title="터치 패드 표시/숨김">패드</button>
-            <button id="btn-mute" class="icon-btn" title="소리 켜기/끄기">음소거</button>
-            <button id="btn-pause" class="icon-btn" title="일시정지 (Esc/P)">II</button>
+            <button id="btn-mute" class="icon-btn" title="소리 켜기/끄기">${icon('volumeOn')}<span>소리</span></button>
+            <button id="btn-pause" class="icon-btn" title="일시정지 (Esc/P)" aria-label="일시정지">${icon('pause')}</button>
           </div>
         </div>
 
@@ -194,15 +350,88 @@ export class GameHud {
             <div class="charge-sweetspot"></div>
             <div id="charge-fill" class="charge-fill"></div>
           </div>
-          <span id="charge-label" class="charge-label">POWER</span>
+          <span id="charge-label" class="charge-label">파워</span>
         </div>
 
         <div id="ball-arrow" class="ball-arrow hidden">
-          <span class="ball-arrow-chevron">▲</span>
+          <span class="ball-arrow-chevron">${icon('chevronUp')}</span>
           <span class="ball-arrow-text">공</span>
         </div>
 
+        <div id="pointer-lock-pill" class="pointer-lock-pill hidden">
+          마우스로 시점 이동 · 화면 클릭 시 FPS 고정 · <strong>P</strong> 일시정지
+        </div>
+
         <div id="toast" class="toast hidden"></div>
+
+        <!-- POST-GOAL CELEBRATION & SLOW-MO REPLAY BROADCAST HUD -->
+        <div id="celeb-hud" class="celeb-hud hidden">
+          <div class="celeb-kicker" id="celeb-kicker">득점</div>
+          <div class="celeb-title" id="celeb-title">GOAL</div>
+          <div class="celeb-meta" id="celeb-meta"></div>
+          <div class="celeb-actions">
+            <button type="button" class="celeb-btn" data-celeb="slide"><kbd>1</kbd> 무릎 슬라이드</button>
+            <button type="button" class="celeb-btn" data-celeb="siuuu"><kbd>2</kbd> 점프 세리머니</button>
+            <button type="button" class="celeb-btn" data-celeb="fist"><kbd>3</kbd> 주먹 불끈</button>
+            <button type="button" class="celeb-btn" data-celeb="ears"><kbd>4</kbd> 귀 막기</button>
+            <button type="button" class="celeb-btn" data-celeb="arms"><kbd>5</kbd> 팔짱</button>
+            <button type="button" class="celeb-btn" data-celeb="heart"><kbd>6</kbd> 하트</button>
+            <button type="button" class="celeb-btn" data-celeb="pray"><kbd>7</kbd> 기도</button>
+            <button type="button" class="celeb-btn" data-celeb="plane"><kbd>8</kbd> 비행기</button>
+            <button type="button" class="celeb-btn" data-celeb="camera"><kbd>9</kbd> 찰칵</button>
+            <button type="button" class="celeb-btn" data-celeb="olise">올리세</button>
+            <button type="button" class="celeb-btn" data-celeb="mask">디발라 마스크</button>
+            <button type="button" class="celeb-btn" data-celeb="ring">반지 키스</button>
+            <button type="button" class="celeb-btn" data-celeb="calma">Calma</button>
+            <button type="button" class="celeb-btn" data-celeb="shush">쉿 (조용히)</button>
+            <button type="button" class="celeb-btn" data-celeb="louder">안 들려</button>
+            <button type="button" class="celeb-btn" data-celeb="roar">상탈 포효</button>
+            <button type="button" class="celeb-btn" data-celeb="jersey">유니폼 들기</button>
+            <button type="button" class="celeb-btn" data-celeb="point">홀란드 포즈</button>
+          </div>
+          <button type="button" id="btn-skip-celeb" class="celeb-skip-btn">리플레이 보기 (Space / 클릭)</button>
+        </div>
+
+        <div id="replay-hud" class="replay-hud hidden">
+          <div class="replay-badge">
+            <span class="replay-dot"></span>
+            <strong>리플레이</strong>
+            <small>0.52x 슬로우</small>
+          </div>
+          <div class="replay-goal-tag" id="replay-goal-tag"></div>
+          <button type="button" id="btn-skip-replay" class="celeb-skip-btn">건너뛰기 (Space / 클릭)</button>
+        </div>
+
+        <div id="halftime-hud" class="halftime-hud hidden">
+          <div class="ht-card">
+            <span class="ht-kicker">전반 종료 · HT</span>
+            <div class="ht-score" id="halftime-score">0 : 0</div>
+            <button type="button" id="btn-start-second-half" class="btn-primary">후반 시작</button>
+          </div>
+        </div>
+
+        <div id="hl-intro-hud" class="hl-intro-hud hidden">
+          <div class="hl-intro-card">
+            <span class="hl-intro-min" id="hl-intro-min">14'</span>
+            <strong class="hl-intro-title" id="hl-intro-title">측면 돌파 · 컷인</strong>
+            <small class="hl-intro-sub" id="hl-intro-sub"></small>
+            <div class="hl-intro-count" id="hl-intro-count">3</div>
+          </div>
+        </div>
+
+        <div id="clutch-vignette" class="clutch-vignette"></div>
+
+        <div id="volley-ring" class="volley-ring hidden">
+          <div class="volley-target"></div>
+          <div class="volley-sweet"></div>
+          <div id="volley-outer" class="volley-outer"></div>
+          <span class="volley-key">SPACE</span>
+        </div>
+
+        <div id="poss-focus-badge" class="poss-focus-badge hidden">
+          <span class="poss-focus-dot"></span>
+          <span>볼 소유 중</span>
+        </div>
 
         <div id="stamina-wrap" class="stamina-wrap">
           <div class="stamina-track"><div id="stamina-fill" class="stamina-fill"></div></div>
@@ -211,27 +440,73 @@ export class GameHud {
         <div id="skill-bar" class="skill-bar">
           ${SKILL_MOVES.map(
             (sk) =>
-              `<button class="skill-chip" data-skill-id="${sk.id}" type="button" title="${sk.name} (Shift+${sk.keyLabel} 또는 ${sk.keyLabel})"><kbd>${sk.keyLabel}</kbd><span>${sk.shortName}</span></button>`
+              `<button class="skill-chip" data-skill-id="${sk.id}" type="button" title="${sk.name} (${sk.keyLabel})"><kbd>${sk.keyLabel}</kbd><span>${sk.shortName}</span></button>`
           ).join('')}
         </div>
 
         <div class="hint-strip" id="hint-strip">
-          WASD 이동 · 화살표/드래그 시점 · Space 바닥패스/슛 · C/X 공중패스 · Q/E·A/D 감아차기 · F 패스 요청 · , . / ; ' K L 개인기 · R 공
+          WASD 이동 · Shift 달리기 · 마우스 시점(좌클릭 슛/패스 · 우클릭 홀드 공중패스 · 휠클릭 패스요청) · Q/E 감아차기 · V 태클 · Z 치달 · X 헛다리 · 1-5 개인기 · R 공
         </div>
 
-        <!-- TOUCH CONTROLS -->
+        <!-- PORTRAIT ORIENTATION TIP (phones in portrait only, non-blocking) -->
+        <div id="rotate-tip" class="rotate-tip hidden">
+          ${icon('smartphone')}
+          <span>가로 화면에서 더 넓게 보입니다</span>
+          <button type="button" id="btn-dismiss-rotate" class="rotate-tip-close" aria-label="닫기">${icon('x')}</button>
+        </div>
+
+        <!-- TOUCH CONTROLS (EA FC Mobile-style radial arc cluster) -->
         <div id="touch-layer" class="touch-layer ${this.showTouchControls ? '' : 'hidden'}">
           <div id="touch-stick-base" class="touch-stick-base">
+            <div class="touch-stick-sprint-ring"></div>
+            <span class="stick-dir stick-n" aria-hidden="true"></span>
+            <span class="stick-dir stick-e" aria-hidden="true"></span>
+            <span class="stick-dir stick-s" aria-hidden="true"></span>
+            <span class="stick-dir stick-w" aria-hidden="true"></span>
             <div id="touch-stick-knob" class="touch-stick-knob"></div>
+            <span class="touch-stick-hint">이동</span>
           </div>
-          <div class="touch-actions">
-            <button id="touch-sprint" class="touch-btn touch-btn-sm" type="button">달리기</button>
-            <button id="touch-recall" class="touch-btn touch-btn-sm" type="button">공 R</button>
-            <button id="touch-call-pass" class="touch-btn touch-btn-sm touch-btn-pass hidden" type="button">패스 F</button>
-            <button id="touch-loft-pass" class="touch-btn touch-btn-sm" type="button">공중 C</button>
-            <button id="touch-shoot" class="touch-btn touch-btn-shoot" type="button">
-              <span id="touch-shoot-main">바닥/슛</span>
-              <small id="touch-shoot-sub">◀ Q · E ▶</small>
+          <div class="touch-arc-cluster">
+            <button id="touch-sprint" class="touch-btn touch-arc-btn touch-arc-sprint" type="button">
+              <span class="tbtn-label">질주</span>
+            </button>
+            <button id="touch-skill" class="touch-btn touch-arc-btn touch-arc-skill" type="button">
+              <div id="touch-skill-wheel" class="touch-skill-wheel" aria-hidden="true">
+                <span class="sk-node sk-n" data-sk="rainbow">레인보우</span>
+                <span class="sk-node sk-ne" data-sk="roulette">룰렛</span>
+                <span class="sk-node sk-e" data-sk="elastico">플립플랩</span>
+                <span class="sk-node sk-se" data-sk="ronaldo_chop">촙</span>
+                <span class="sk-node sk-s" data-sk="knock_on">치달</span>
+                <span class="sk-node sk-sw" data-sk="ronaldo_chop">촙</span>
+                <span class="sk-node sk-w" data-sk="croqueta">크로케타</span>
+                <span class="sk-node sk-nw" data-sk="stepover">헛다리</span>
+              </div>
+              <span id="touch-skill-main" class="tbtn-label">개인기</span>
+              <small id="touch-skill-sub" class="tbtn-sub">${SKILL_MOVES.find((sk) => sk.id === this.selectedQuickSkillId)?.shortName ?? '룰렛'}</small>
+            </button>
+            <button id="touch-tackle" class="touch-btn touch-arc-btn touch-arc-tackle touch-btn-tackle" type="button">
+              <span class="tbtn-label">태클</span>
+            </button>
+            <button id="touch-loft-pass" class="touch-btn touch-arc-btn touch-arc-loft touch-btn-loft" type="button">
+              <span class="tbtn-label">공중</span>
+              <small class="tbtn-sub">스루</small>
+            </button>
+            <button id="touch-recall" class="touch-btn touch-arc-btn touch-arc-aux" type="button">
+              <span class="tbtn-label">공</span>
+            </button>
+            <button id="touch-call-pass" class="touch-btn touch-arc-btn touch-arc-aux touch-btn-pass hidden" type="button">
+              <span class="tbtn-label">패스</span>
+            </button>
+            <button id="touch-trigger-run" class="touch-btn touch-arc-btn touch-arc-run hidden" type="button">
+              <span class="tbtn-label">침투</span>
+            </button>
+            <button id="touch-shoot" class="touch-btn touch-btn-shoot touch-arc-shoot" type="button">
+              <svg class="touch-shoot-ring" viewBox="0 0 100 100" aria-hidden="true">
+                <circle class="ring-bg" cx="50" cy="50" r="46" />
+                <circle id="touch-shoot-ring-fg" class="ring-fg" cx="50" cy="50" r="46" />
+              </svg>
+              <span id="touch-shoot-main">슛 / 패스</span>
+              <small id="touch-shoot-sub">▲ 공중 · ◀ 감차 ▶</small>
             </button>
           </div>
         </div>
@@ -242,12 +517,14 @@ export class GameHud {
         <div class="menu-card hub-card">
           <div class="menu-header">
             <div class="brand-lockup">
-              <span class="brand-tag">K LEAGUE 1 · PLAYER CAREER MODE</span>
+              <span class="brand-tag">K리그 1 선수 커리어</span>
               <h1 class="brand-title">STRIKER <span>1ST</span></h1>
             </div>
             <div class="menu-header-right">
               <div id="menu-stats" class="career-badge"></div>
               <div class="menu-header-btns">
+                <button id="btn-dev-tools" class="btn-secondary btn-sm" type="button" title="단축키: F10">${icon('wrench')}<span>개발자</span></button>
+                <button id="btn-save-manager" class="btn-secondary btn-sm" type="button">저장/불러오기</button>
                 <button id="btn-squad-view" class="btn-secondary btn-sm" type="button">라인업</button>
                 <button id="btn-edit-profile" class="btn-secondary btn-sm" type="button">선수 설정</button>
               </div>
@@ -259,6 +536,7 @@ export class GameHud {
             <button type="button" class="hub-tab" data-tab="grow">선수 성장 <span id="hub-sp-dot" class="sp-dot hidden"></span></button>
             <button type="button" class="hub-tab" data-tab="table">시즌 · 순위</button>
             <button type="button" class="hub-tab" data-tab="train">훈련장</button>
+            <button type="button" class="hub-tab" data-tab="shop">상점 · 자산</button>
             <button type="button" class="hub-tab" data-tab="transfer">이적 시장</button>
           </nav>
 
@@ -287,25 +565,30 @@ export class GameHud {
 
           <!-- TAB 4: TRAINING GROUND -->
           <section class="hub-panel hidden" data-panel="train">
-            <p class="menu-lead">훈련 드릴을 클리어해 경험치(XP)와 스탯 포인트(SP)를 획득하세요!</p>
+            <div class="train-cap-bar">
+              <p class="menu-lead">훈련 드릴을 제한 시간과 기회 안에 완료해 XP와 SP를 획득하세요</p>
+              <span id="train-sessions-badge" class="sp-badge">잔여 훈련 2/2회</span>
+            </div>
             <div id="drill-list" class="drill-list"></div>
             <div class="hub-train-cta">
               <button id="btn-start" class="btn-primary" type="button">선택한 훈련 시작</button>
             </div>
           </section>
 
-          <!-- TAB 5: TRANSFERS -->
+          <!-- TAB 5: SHOP & ASSETS -->
+          <section class="hub-panel hidden" data-panel="shop">
+            <div id="hub-shop-body"></div>
+          </section>
+
+          <!-- TAB 6: TRANSFERS -->
           <section class="hub-panel hidden" data-panel="transfer">
             <div id="hub-transfer-body"></div>
           </section>
 
           <div class="menu-footer compact">
             <div class="controls-legend">
-              <span><kbd>WASD</kbd> 이동</span>
-              <span><kbd>Space</kbd> 패스/슛</span>
-              <span><kbd>Q/E</kbd> 감아차기</span>
-              <span><kbd>F</kbd> 패스 요청</span>
-              <span><kbd>, . / ; ' K L</kbd> 개인기</span>
+              <span><strong>왼손</strong> <kbd>WASD</kbd> 이동 · <kbd>Shift</kbd> 질주 · <kbd>Q/E</kbd> 감아차기 · <kbd>V</kbd> 태클 · <kbd>F</kbd> 패스요청 · <kbd>Z</kbd> 치달 · <kbd>X</kbd> 헛다리 · <kbd>1-5</kbd> 개인기 · <kbd>R</kbd> 공</span>
+              <span><strong>오른손(마우스)</strong> 시점 이동 · <kbd>좌클릭</kbd> 바닥패스/슛 · <kbd>우클릭 홀드</kbd> 공중패스 · <kbd>휠클릭</kbd> 패스요청</span>
             </div>
           </div>
         </div>
@@ -326,15 +609,141 @@ export class GameHud {
         <div class="modal-card season-card" id="season-body"></div>
       </div>
 
+      <!-- SAVE FILE / SLOTS MANAGER MODAL -->
+      <div id="save-overlay" class="overlay modal-overlay hidden">
+        <div class="modal-card save-card" id="save-body"></div>
+      </div>
+      <input id="save-file-input" type="file" accept=".json,application/json" class="hidden" />
+
+      <!-- DEVELOPER OPTIONS PANEL (F10) -->
+      <div id="dev-overlay" class="overlay modal-overlay hidden">
+        <div class="modal-card dev-card">
+          <h2>${icon('wrench')}<span>개발자 옵션</span><small class="modal-title-meta">(F10)</small></h2>
+          <p class="modal-sub">하늘, 날씨, 경기장, 3D 시네마틱 컷신과 능력치를 즉시 테스트합니다</p>
+          <div class="dev-section">
+            <strong>하늘 / 시간대</strong>
+            <div class="sky-chips" id="dev-sky-chips">
+              <button type="button" class="sky-chip" data-sky="day">${icon('sun')}<span>낮</span></button>
+              <button type="button" class="sky-chip" data-sky="sunset">${icon('sunset')}<span>노을</span></button>
+              <button type="button" class="sky-chip" data-sky="night">${icon('moon')}<span>밤</span></button>
+              <button type="button" class="sky-chip incursion" data-sky="incursion">${icon('alert')}<span>인커전</span></button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <strong>날씨</strong>
+            <div class="sky-chips" id="dev-weather-chips">
+              <button type="button" class="sky-chip" data-weather="clear">${icon('sun')}<span>화창</span></button>
+              <button type="button" class="sky-chip" data-weather="rain">${icon('rain')}<span>비</span></button>
+              <button type="button" class="sky-chip" data-weather="snow">${icon('snow')}<span>눈</span></button>
+              <button type="button" class="sky-chip" data-weather="fog">${icon('fog')}<span>안개</span></button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <strong>경기장 등급 미리보기</strong>
+            <div class="dev-btn-row">
+              <button type="button" class="btn-secondary btn-sm" data-dev-tier="low">지역 경기장</button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-tier="mid">프로 스타디움</button>
+              <button type="button" class="btn-primary btn-sm" data-dev-tier="elite">메가 아레나</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <strong>3D 시네마틱 컷신</strong>
+            <div class="dev-btn-grid">
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="transfer">${icon('plane')}<span>이적 컷신</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="title">${icon('trophy')}<span>우승 컷신</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="golden_boot">${icon('award')}<span>득점왕 컷신</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="assist_king">${icon('target')}<span>도움왕 컷신</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="retire">${icon('logOut')}<span>은퇴식 컷신</span></button>
+              <button type="button" class="btn-primary btn-sm" data-dev-cs="treble">${icon('crown')}<span>트레블 연속</span></button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <strong>선수 치트</strong>
+            <div class="dev-btn-row">
+              <button type="button" class="btn-primary btn-sm" id="btn-dev-ovr88">OVR 88 (F9)</button>
+              <button type="button" class="btn-secondary btn-sm" id="btn-dev-age-plus">나이 +1세</button>
+              <button type="button" class="btn-secondary btn-sm" id="btn-dev-age-vet">나이 +10세</button>
+            </div>
+          </div>
+          <div class="modal-actions row spaced">
+            <button id="btn-dev-close" class="btn-ghost" type="button">닫기</button>
+          </div>
+        </div>
+      </div>
+
       <!-- PAUSE OVERLAY -->
       <div id="pause-overlay" class="overlay modal-overlay hidden">
-        <div class="modal-card">
+        <div class="modal-card pause-card">
           <h2>일시정지</h2>
-          <p class="modal-sub">화면 더블클릭으로 마우스 고정(FPS 시점) 전환 가능</p>
+          <p class="modal-sub">왼손은 WASD 주변만, 오른손 마우스로 시점·패스·슈팅을 바로 제어합니다.</p>
+          <div class="pause-controls-grid">
+            <div class="pcg-box">
+              <strong>왼손 (WASD 홈)</strong>
+              <div class="pcg-row"><kbd>W A S D</kbd><span>이동</span></div>
+              <div class="pcg-row"><kbd>Shift</kbd><span>달리기</span></div>
+              <div class="pcg-row"><kbd>Q / E</kbd><span>왼/오른 감아차기</span></div>
+              <div class="pcg-row"><kbd>Z</kbd><span>치달 (폭발 가속)</span></div>
+              <div class="pcg-row"><kbd>X</kbd><span>헛다리</span></div>
+              <div class="pcg-row"><kbd>1 - 5</kbd><span>룰렛·크로케타·플립·촙·레인보우</span></div>
+              <div class="pcg-row"><kbd>F</kbd><span>패스 요청</span> · <kbd>C 홀드</kbd><span>공중패스</span> · <kbd>V</kbd><span>태클</span> · <kbd>R</kbd><span>공</span></div>
+            </div>
+            <div class="pcg-box">
+              <strong>오른손 (마우스)</strong>
+              <div class="pcg-row"><kbd>포인터 이동</kbd><span>시점 (화면 클릭 시 FPS 고정)</span></div>
+              <div class="pcg-row"><kbd>좌클릭 / Space</kbd><span>바닥패스(탭) · 슛(홀드)</span></div>
+              <div class="pcg-row"><kbd>우클릭 홀드</kbd><span>공중패스 / 크로스 (게이지)</span></div>
+              <div class="pcg-row"><kbd>휠클릭</kbd><span>패스 요청</span> · <kbd>측면버튼</kbd><span>태클</span></div>
+              <div class="sens-control">
+                <label for="pause-sens-slider">시점 감도 <strong id="pause-sens-val">1.0x</strong></label>
+                <input id="pause-sens-slider" type="range" min="0.4" max="2.2" step="0.1" value="1.0" />
+              </div>
+              <div class="sky-setting-row">
+                <span class="sky-label">하늘 / 시간대 (설정)</span>
+                <div class="sky-chips" id="pause-sky-chips">
+                  <button type="button" class="sky-chip" data-sky="day">낮</button>
+                  <button type="button" class="sky-chip" data-sky="sunset">노을</button>
+                  <button type="button" class="sky-chip" data-sky="night">밤</button>
+                  <button type="button" class="sky-chip incursion" data-sky="incursion">인커전</button>
+                </div>
+              </div>
+              <div class="sky-setting-row">
+                <span class="sky-label">날씨</span>
+                <div class="sky-chips" id="pause-weather-chips">
+                  <button type="button" class="sky-chip" data-weather="clear">화창</button>
+                  <button type="button" class="sky-chip" data-weather="rain">비</button>
+                  <button type="button" class="sky-chip" data-weather="snow">눈</button>
+                  <button type="button" class="sky-chip" data-weather="fog">안개</button>
+                </div>
+              </div>
+              <div class="sky-setting-row">
+                <span class="sky-label">그래픽 품질</span>
+                <div class="sky-chips" id="pause-graphics-chips">
+                  <button type="button" class="sky-chip" data-gfx="low">낮음</button>
+                  <button type="button" class="sky-chip active" data-gfx="medium">보통</button>
+                  <button type="button" class="sky-chip" data-gfx="high">높음</button>
+                </div>
+              </div>
+              <div class="sky-setting-row">
+                <span class="sky-label">모바일 개인기 버튼 (탭 기본 기술)</span>
+                <div class="sky-chips" id="pause-skill-chips">
+                  ${SKILL_MOVES.map(
+                    (sk) =>
+                      `<button type="button" class="sky-chip ${sk.id === this.selectedQuickSkillId ? 'active' : ''}" data-quick-skill="${sk.id}">${sk.shortName}</button>`
+                  ).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
           <div class="modal-actions">
-            <button id="btn-resume" class="btn-primary" type="button">계속 훈련하기</button>
+            <button id="btn-resume" class="btn-primary" type="button">계속 플레이</button>
+            <div class="pause-save-row">
+              <button id="btn-pause-save" class="btn-secondary" type="button">세이브 파일 저장 (.json)</button>
+              <button id="btn-pause-save-mgr" class="btn-secondary" type="button">저장 슬롯 / 불러오기</button>
+            </div>
             <button id="btn-pause-retry" class="btn-secondary" type="button">다시 시도</button>
-            <button id="btn-pause-menu" class="btn-ghost" type="button">드릴 선택으로</button>
+            <button id="btn-pause-dev-tools" class="btn-secondary" type="button">${icon('wrench')}<span>개발자 옵션 (F10)</span></button>
+            <button id="btn-pause-cheat-ovr88" class="btn-ghost" type="button">치트: OVR 88 + 메가 아레나 (F9)</button>
+            <button id="btn-pause-menu" class="btn-ghost" type="button">커리어 허브로</button>
           </div>
         </div>
       </div>
@@ -348,6 +757,29 @@ export class GameHud {
       <div id="complete-overlay" class="overlay modal-overlay hidden">
         <div class="modal-card complete-card" id="complete-body"></div>
       </div>
+
+      <!-- 3D CINEMATIC CUTSCENE OVERLAY (Transfer / Title / Golden Boot / Assist King) -->
+      <div id="cutscene-overlay" class="cutscene-overlay hidden">
+        <div class="cs-bar cs-bar-top">
+          <span class="cs-badge" id="cs-badge">S1 · K LEAGUE 1</span>
+          <div class="cs-top-right">
+            <span class="cs-queue hidden" id="cs-queue">1 / 3</span>
+            <button id="btn-cs-skip" class="btn-cs-skip" type="button"><span>다음 / 건너뛰기</span>${icon('chevronRight')}</button>
+          </div>
+        </div>
+        <div class="cs-bar cs-bar-bot">
+          <div class="cs-lower-third">
+            <span class="cs-accent-bar" id="cs-accent-bar"></span>
+            <div class="cs-text">
+              <div class="cs-kicker" id="cs-kicker">공식 이적</div>
+              <h2 class="cs-title" id="cs-title">입단 발표</h2>
+              <p class="cs-sub" id="cs-sub"></p>
+            </div>
+            <span class="cs-club-dot" id="cs-club-dot"></span>
+          </div>
+          <div class="cs-progress"><div class="cs-progress-fill" id="cs-progress-fill"></div></div>
+        </div>
+      </div>
     `;
 
     this.menuOverlay = this.root.querySelector('#menu-overlay')!;
@@ -355,6 +787,10 @@ export class GameHud {
     this.pauseOverlay = this.root.querySelector('#pause-overlay')!;
     this.goalOverlay = this.root.querySelector('#goal-overlay')!;
     this.completeOverlay = this.root.querySelector('#complete-overlay')!;
+    this.cutsceneOverlay = this.root.querySelector('#cutscene-overlay')!;
+    this.cutsceneOverlay.querySelector('#btn-cs-skip')?.addEventListener('click', () => {
+      this.callbacks.onSkipCutscene();
+    });
     this.drillListEl = this.root.querySelector('#drill-list')!;
     this.menuStatsEl = this.root.querySelector('#menu-stats')!;
 
@@ -363,8 +799,16 @@ export class GameHud {
     this.hudCones = this.root.querySelector('#hud-cones')!;
     this.hudGoals = this.root.querySelector('#hud-goals')!;
     this.hudOvr = this.root.querySelector('#hud-ovr')!;
+    this.hudRating = this.root.querySelector('#hud-rating')!;
+    this.hudRatingNum = this.root.querySelector('#hud-rating-num')!;
+    this.hudRatingFill = this.root.querySelector('#hud-rating-fill')!;
+    this.hudCards = this.root.querySelector('#hud-cards')!;
+    this.ratingDeltaPop = this.root.querySelector('#rating-delta-pop')!;
+    this.ratingFeedEl = this.root.querySelector('#rating-feed')!;
     this.hudPoss = this.root.querySelector('#hud-poss')!;
     this.damageVignette = this.root.querySelector('#damage-vignette')!;
+    this.possessionVignette = this.root.querySelector('#possession-vignette')!;
+    this.possFocusBadge = this.root.querySelector('#poss-focus-badge')!;
     this.radarCanvas = this.root.querySelector('#radar-canvas')!;
     this.radarCtx = this.radarCanvas.getContext('2d')!;
     this.chargeWrap = this.root.querySelector('#charge-wrap')!;
@@ -375,12 +819,36 @@ export class GameHud {
     this.ballArrow = this.root.querySelector('#ball-arrow')!;
     this.crosshair = this.root.querySelector('#crosshair')!;
     this.toastEl = this.root.querySelector('#toast')!;
+    this.celebHud = this.root.querySelector('#celeb-hud')!;
+    this.celebTitle = this.root.querySelector('#celeb-title')!;
+    this.celebMeta = this.root.querySelector('#celeb-meta')!;
+    this.replayHud = this.root.querySelector('#replay-hud')!;
+    this.replayGoalTag = this.root.querySelector('#replay-goal-tag')!;
+    this.halftimeHud = this.root.querySelector('#halftime-hud')!;
+    this.halftimeScore = this.root.querySelector('#halftime-score')!;
+    this.volleyRingEl = this.root.querySelector('#volley-ring')!;
+    this.volleyOuterEl = this.root.querySelector('#volley-outer')!;
+    this.clutchVignetteEl = this.root.querySelector('#clutch-vignette')!;
+    this.hlIntroEl = this.root.querySelector('#hl-intro-hud')!;
+    this.hlIntroMinEl = this.root.querySelector('#hl-intro-min')!;
+    this.hlIntroTitleEl = this.root.querySelector('#hl-intro-title')!;
+    this.hlIntroSubEl = this.root.querySelector('#hl-intro-sub')!;
+    this.hlIntroCountEl = this.root.querySelector('#hl-intro-count')!;
     this.muteBtn = this.root.querySelector('#btn-mute')!;
     this.touchLayer = this.root.querySelector('#touch-layer')!;
     this.touchToggleBtn = this.root.querySelector('#btn-touch-toggle')!;
+    this.touchShootRing = this.root.querySelector('#touch-shoot-ring-fg')!;
+    this.touchShootMain = this.root.querySelector('#touch-shoot-main')!;
+    this.touchShootSub = this.root.querySelector('#touch-shoot-sub')!;
     this.profileOverlay = this.root.querySelector('#profile-overlay')!;
     this.squadOverlay = this.root.querySelector('#squad-overlay')!;
     this.seasonOverlay = this.root.querySelector('#season-overlay')!;
+    this.saveOverlay = this.root.querySelector('#save-overlay')!;
+    this.devOverlay = this.root.querySelector('#dev-overlay')!;
+    this.saveFileInput = this.root.querySelector('#save-file-input')!;
+    this.pointerLockPill = this.root.querySelector('#pointer-lock-pill')!;
+    this.pauseSensSlider = this.root.querySelector('#pause-sens-slider')!;
+    this.pauseSensVal = this.root.querySelector('#pause-sens-val')!;
     this.msbHomeLabel = this.root.querySelector('#msb-home-label')!;
     this.selOppLeague = this.root.querySelector('#sel-opp-league')!;
     this.selOppClub = this.root.querySelector('#sel-opp-club')!;
@@ -390,9 +858,31 @@ export class GameHud {
     ).join('');
     this.selOppLeague.value = this.selectedOppLeague;
 
+    this.root.querySelectorAll<HTMLButtonElement>('.celeb-btn').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        const move = btn.dataset.celeb as 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point';
+        this.callbacks.onCelebrate(move);
+      });
+    });
+    this.root.querySelector('#btn-skip-celeb')!.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      this.callbacks.onSkipPostGoal();
+    });
+    this.root.querySelector('#btn-skip-replay')!.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      this.callbacks.onSkipPostGoal();
+    });
+    this.root.querySelector('#btn-start-second-half')!.addEventListener('click', () => {
+      this.callbacks.onStartSecondHalf();
+    });
+
     this.root.querySelectorAll<HTMLButtonElement>('.skill-chip').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try { navigator.vibrate(10); } catch { /* ignore */ }
+        }
         const id = btn.dataset.skillId as SkillMoveId;
         this.callbacks.onSkill(id);
       });
@@ -433,6 +923,8 @@ export class GameHud {
         this.selectedDrillId = id;
         this.callbacks.onSelectDrill(id);
         this.renderDrillCards();
+        this.lastHubKey = '';
+        if (this.latestSnapshot) this.renderHubPanels(this.latestSnapshot);
       });
     });
   }
@@ -450,14 +942,142 @@ export class GameHud {
         this.setHubTab(tab);
       });
     });
+    this.root.querySelector('#btn-tackle')!.addEventListener('click', () => {
+      this.callbacks.onTackle();
+    });
     this.root.querySelector('#btn-call-pass')!.addEventListener('click', () => {
       this.callbacks.onCallPass();
+    });
+    this.root.querySelector('#btn-trigger-run')!.addEventListener('click', () => {
+      this.callbacks.onTriggerRun();
     });
     this.root.querySelector('#btn-edit-profile')!.addEventListener('click', () => {
       this.openProfileModal();
     });
+    this.root.querySelector('#btn-save-manager')!.addEventListener('click', () => {
+      this.openSaveModal();
+    });
     this.root.querySelector('#btn-squad-view')!.addEventListener('click', () => {
       this.openSquadModal();
+    });
+    this.saveFileInput.addEventListener('change', () => {
+      const file = this.saveFileInput.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        const res = this.callbacks.onImportSave(text);
+        this.saveStatusMessage = res.message;
+        this.saveStatusTone = res.ok ? 'good' : 'warn';
+        this.renderSaveModal();
+      };
+      reader.onerror = () => {
+        this.saveStatusMessage = '파일을 읽지 못했습니다.';
+        this.saveStatusTone = 'warn';
+        this.renderSaveModal();
+      };
+      reader.readAsText(file, 'utf-8');
+      this.saveFileInput.value = '';
+    });
+    this.pauseSensSlider.addEventListener('input', () => {
+      const val = Number(this.pauseSensSlider.value);
+      this.pauseSensVal.textContent = `${val.toFixed(1)}x`;
+      this.callbacks.onSetMouseSensitivity(val);
+    });
+    this.root.querySelector('#btn-pause-save')!.addEventListener('click', () => {
+      const filename = this.callbacks.onExportSave();
+      this.saveStatusMessage = `저장 파일 다운로드됨: ${filename}`;
+      this.saveStatusTone = 'good';
+    });
+    this.root.querySelector('#btn-pause-save-mgr')!.addEventListener('click', () => {
+      this.openSaveModal();
+    });
+    this.root.querySelector('#btn-dev-tools')?.addEventListener('click', () => {
+      this.devOverlay.classList.remove('hidden');
+    });
+    this.root.querySelector('#btn-pause-dev-tools')?.addEventListener('click', () => {
+      this.devOverlay.classList.remove('hidden');
+    });
+    this.root.querySelector('#btn-dev-close')?.addEventListener('click', () => {
+      this.devOverlay.classList.add('hidden');
+    });
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Escape') {
+        if (!this.devOverlay.classList.contains('hidden')) {
+          this.devOverlay.classList.add('hidden');
+          e.stopPropagation();
+        } else if (!this.saveOverlay.classList.contains('hidden')) {
+          this.saveOverlay.classList.add('hidden');
+          e.stopPropagation();
+        } else if (!this.profileOverlay.classList.contains('hidden')) {
+          this.profileOverlay.classList.add('hidden');
+          e.stopPropagation();
+        } else if (!this.squadOverlay.classList.contains('hidden')) {
+          this.squadOverlay.classList.add('hidden');
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (e.code === 'F10') {
+        e.preventDefault();
+        const willOpen = this.devOverlay.classList.contains('hidden');
+        if (willOpen && this.lastPhase === 'playing') {
+          this.callbacks.onPause();
+        }
+        this.devOverlay.classList.toggle('hidden');
+      }
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-sky-chips [data-sky], #dev-sky-chips [data-sky]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.sky as 'day' | 'sunset' | 'night' | 'incursion';
+        this.callbacks.onSetSkyPreset(preset);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-weather-chips [data-weather], #dev-weather-chips [data-weather]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.weather as 'clear' | 'rain' | 'snow' | 'fog';
+        this.callbacks.onSetWeatherPreset(preset);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-graphics-chips [data-gfx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tier = btn.dataset.gfx as 'low' | 'medium' | 'high';
+        this.callbacks.onSetGraphicsQuality(tier);
+        this.root.querySelectorAll<HTMLButtonElement>('#pause-graphics-chips [data-gfx]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.gfx === tier);
+        });
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-skill-chips [data-quick-skill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.quickSkill as SkillMoveId;
+        this.setQuickSkillId(id);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-dev-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tier = btn.dataset.devTier as 'low' | 'mid' | 'elite';
+        this.devOverlay.classList.add('hidden');
+        this.callbacks.onDevSetStadiumTier(tier);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-dev-cs]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.devCs as 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire' | 'treble';
+        this.devOverlay.classList.add('hidden');
+        this.callbacks.onDevPreviewCutscene(kind);
+      });
+    });
+    this.root.querySelector('#btn-dev-ovr88')?.addEventListener('click', () => {
+      this.callbacks.onCheatOvr88();
+    });
+    this.root.querySelector('#btn-dev-age-plus')?.addEventListener('click', () => {
+      this.callbacks.onDevBumpAge(1);
+    });
+    this.root.querySelector('#btn-dev-age-vet')?.addEventListener('click', () => {
+      this.callbacks.onDevBumpAge(10);
     });
     this.selOppLeague.addEventListener('change', () => {
       this.selectedOppLeague = this.selOppLeague.value;
@@ -480,37 +1100,79 @@ export class GameHud {
     });
     this.root.querySelector('#btn-resume')!.addEventListener('click', () => this.callbacks.onResume());
     this.root.querySelector('#btn-pause-retry')!.addEventListener('click', () => this.callbacks.onRetry());
+    this.root.querySelector('#btn-pause-cheat-ovr88')?.addEventListener('click', () => this.callbacks.onCheatOvr88());
     this.root.querySelector('#btn-pause-menu')!.addEventListener('click', () => this.callbacks.onMenu());
     this.root.querySelector('#btn-pause')!.addEventListener('click', () => this.callbacks.onPause());
     this.root.querySelector('#btn-recall')!.addEventListener('click', () => this.callbacks.onRecallBall());
 
     this.muteBtn.addEventListener('click', () => {
       const muted = this.callbacks.onToggleMute();
-      this.muteBtn.textContent = muted ? '음소거됨' : '음소거';
+      this.muteBtn.innerHTML = muted
+        ? `${icon('volumeOff')}<span>음소거</span>`
+        : `${icon('volumeOn')}<span>소리</span>`;
       this.muteBtn.classList.toggle('active', muted);
     });
 
     this.touchToggleBtn.addEventListener('click', () => {
       this.showTouchControls = !this.showTouchControls;
+      document.body.classList.toggle('mobile-touch', this.showTouchControls);
       this.touchLayer.classList.toggle('hidden', !this.showTouchControls);
       this.touchToggleBtn.classList.toggle('active', this.showTouchControls);
     });
     this.touchToggleBtn.classList.toggle('active', this.showTouchControls);
 
-    // Virtual joystick touch/pointer handling
+    // Subtle haptic feedback helper for supported mobile browsers
+    const haptic = (ms = 12) => {
+      try {
+        navigator.vibrate?.(ms);
+      } catch {
+        // ignore unsupported
+      }
+    };
+
+    // Dismissible portrait rotation hint on phones
+    const rotateTip = this.root.querySelector('#rotate-tip') as HTMLElement;
+    const checkPortrait = () => {
+      const isPortraitPhone =
+        this.showTouchControls &&
+        window.innerHeight > window.innerWidth &&
+        window.innerWidth <= 560 &&
+        rotateTip.dataset.dismissed !== '1';
+      rotateTip.classList.toggle('hidden', !isPortraitPhone);
+    };
+    this.root.querySelector('#btn-dismiss-rotate')?.addEventListener('click', () => {
+      rotateTip.dataset.dismissed = '1';
+      rotateTip.classList.add('hidden');
+    });
+    window.addEventListener('resize', checkPortrait);
+    checkPortrait();
+
+    // Virtual joystick with smooth deadzone (explicit sprint button prevents accidental mobile sprinting!)
     const stickBase = this.root.querySelector('#touch-stick-base') as HTMLElement;
     const stickKnob = this.root.querySelector('#touch-stick-knob') as HTMLElement;
-    const maxRadius = 54;
+    const deadzone = 0.14;
+    const getStickMaxRadius = () => Math.max(36, Math.min(56, stickBase.clientWidth * 0.42 || 52));
+    const syncSprintState = () => {
+      this.callbacks.onVirtualSprint(this.sprintHeld || this.joystickAutoSprint);
+      stickBase.classList.toggle('sprinting', this.joystickAutoSprint || this.sprintHeld);
+    };
 
-    const resetStick = () => {
+    const resetStick = (e?: PointerEvent) => {
+      if (e && this.joystickPointerId !== null && e.pointerId !== this.joystickPointerId) return;
       this.joystickPointerId = null;
+      this.joystickAutoSprint = false;
       stickKnob.style.transform = 'translate(0px, 0px)';
       this.callbacks.onVirtualMove(0, 0);
+      syncSprintState();
     };
 
     stickBase.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      stickBase.setPointerCapture(e.pointerId);
+      try {
+        stickBase.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
       this.joystickPointerId = e.pointerId;
       const rect = stickBase.getBoundingClientRect();
       this.joystickOrigin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -519,6 +1181,7 @@ export class GameHud {
     stickBase.addEventListener('pointermove', (e) => {
       if (this.joystickPointerId !== e.pointerId) return;
       e.stopPropagation();
+      const maxRadius = getStickMaxRadius();
       const dx = e.clientX - this.joystickOrigin.x;
       const dy = e.clientY - this.joystickOrigin.y;
       const dist = Math.hypot(dx, dy);
@@ -526,26 +1189,43 @@ export class GameHud {
       const nx = dist > 0 ? dx / dist : 0;
       const ny = dist > 0 ? dy / dist : 0;
       stickKnob.style.transform = `translate(${nx * clamped}px, ${ny * clamped}px)`;
-      this.callbacks.onVirtualMove((nx * clamped) / maxRadius, -(ny * clamped) / maxRadius);
+      const mag = clamped / maxRadius;
+      if (mag < deadzone) {
+        this.joystickAutoSprint = false;
+        this.callbacks.onVirtualMove(0, 0);
+      } else {
+        const rescaled = (mag - deadzone) / (1 - deadzone);
+        // Disable aggressive outer-ring auto-sprint so mobile players can dribble accurately!
+        // Sprint is cleanly toggled via the dedicated 질주 button.
+        this.joystickAutoSprint = false;
+        this.callbacks.onVirtualMove(nx * rescaled, -ny * rescaled);
+      }
+      syncSprintState();
     });
 
     stickBase.addEventListener('pointerup', resetStick);
     stickBase.addEventListener('pointercancel', resetStick);
 
-    // Swipe-to-Curve Shoot button! Slide LEFT => Q (왼감차), Slide RIGHT => E (오른감차)
+    // Swipe-to-Curve / Swipe-UP-to-Loft Shoot/Pass button!
+    // Slide UP => 공중 패스, Slide DOWN => 침투 요청, Slide LEFT/RIGHT => 감차
+    // In match mode without the ball, tapping calls for a pass (패스 요청).
     const shootBtn = this.root.querySelector('#touch-shoot') as HTMLButtonElement;
     const shootMain = this.root.querySelector('#touch-shoot-main') as HTMLElement;
     const shootSub = this.root.querySelector('#touch-shoot-sub') as HTMLElement;
 
     const resetShootVisual = () => {
-      shootBtn.classList.remove('pressed', 'curve-left', 'curve-right');
+      this.isSwipingShoot = false;
+      this.shootLoftSwipe = false;
+      this.shootRunSwipe = false;
+      shootBtn.classList.remove('pressed', 'curve-left', 'curve-right', 'swipe-loft');
       shootBtn.style.transform = '';
-      shootMain.textContent = '바닥/슛';
-      shootSub.textContent = '◀ Q · E ▶';
+      shootMain.textContent = '슛 / 패스';
+      shootSub.textContent = '▲ 공중 · ▼ 침투';
     };
 
     shootBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      haptic(14);
       try {
         shootBtn.setPointerCapture(e.pointerId);
       } catch {
@@ -553,6 +1233,10 @@ export class GameHud {
       }
       this.shootPointerId = e.pointerId;
       this.shootOriginX = e.clientX;
+      this.shootOriginY = e.clientY;
+      this.shootLoftSwipe = false;
+      this.shootRunSwipe = false;
+      this.isSwipingShoot = true;
       shootBtn.classList.add('pressed');
       this.callbacks.onVirtualCurve(0);
       this.callbacks.onVirtualShoot(true);
@@ -562,67 +1246,269 @@ export class GameHud {
       if (this.shootPointerId !== e.pointerId) return;
       e.stopPropagation();
       const dx = e.clientX - this.shootOriginX;
+      const dy = e.clientY - this.shootOriginY;
       const clampedX = Math.max(-28, Math.min(28, dx * 0.6));
-      shootBtn.style.transform = `translateX(${clampedX}px) scale(0.95)`;
+      const clampedY = Math.max(-26, Math.min(26, dy * 0.55));
+      shootBtn.style.transform = `translate(${clampedX}px, ${clampedY}px) scale(0.95)`;
 
-      if (dx < -10) {
-        this.callbacks.onVirtualCurve(-1);
-        shootBtn.classList.add('curve-left');
-        shootBtn.classList.remove('curve-right');
-        shootMain.textContent = '◀ 왼감차';
-        shootSub.textContent = 'Q 슈팅';
-      } else if (dx > 10) {
-        this.callbacks.onVirtualCurve(1);
-        shootBtn.classList.add('curve-right');
-        shootBtn.classList.remove('curve-left');
-        shootMain.textContent = '오른감차 ▶';
-        shootSub.textContent = 'E 슈팅';
-      } else {
-        this.callbacks.onVirtualCurve(0);
+      if (!this.shootLoftSwipe && !this.shootRunSwipe && dy < -20 && Math.abs(dy) > Math.abs(dx) * 1.1) {
+        this.shootLoftSwipe = true;
+        this.callbacks.onPromoteShootToLoft();
+        shootBtn.classList.add('swipe-loft');
+      } else if (!this.shootLoftSwipe && !this.shootRunSwipe && dy > 36 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        this.shootRunSwipe = true;
+        this.callbacks.onCancelVirtualShoot();
         shootBtn.classList.remove('curve-left', 'curve-right');
-        shootMain.textContent = '바닥/슛';
-        shootSub.textContent = '◀ Q · E ▶';
+      }
+
+      if (this.shootRunSwipe) {
+        shootMain.textContent = '▼ 침투 요청';
+        shootSub.textContent = '팀원 침투';
+        return;
+      }
+
+      const curveDir = dx < -12 ? -1 : dx > 12 ? 1 : 0;
+      this.callbacks.onVirtualCurve(curveDir);
+      shootBtn.classList.toggle('curve-left', curveDir < 0);
+      shootBtn.classList.toggle('curve-right', curveDir > 0);
+
+      if (this.shootLoftSwipe) {
+        if (curveDir < 0) {
+          shootMain.textContent = '◀ 공중 감차';
+          shootSub.textContent = '▲ 공중';
+        } else if (curveDir > 0) {
+          shootMain.textContent = '공중 감차 ▶';
+          shootSub.textContent = '▲ 공중';
+        } else {
+          shootMain.textContent = '▲ 공중 패스';
+          shootSub.textContent = '로빙 / 크로스';
+        }
+      } else if (curveDir < 0) {
+        shootMain.textContent = '◀ 왼감차';
+        shootSub.textContent = '패스 / 슛';
+      } else if (curveDir > 0) {
+        shootMain.textContent = '오른감차 ▶';
+        shootSub.textContent = '패스 / 슛';
+      } else {
+        shootMain.textContent = '슛 / 패스';
+        shootSub.textContent = '▲ 공중 · ▼ 침투';
       }
     });
 
     const endShoot = (e: PointerEvent) => {
       if (this.shootPointerId !== e.pointerId && this.shootPointerId !== null) return;
       e.stopPropagation();
+      haptic(10);
+      const wasLoft = this.shootLoftSwipe;
+      const wasRun = this.shootRunSwipe;
+      const isDefendingNow = this.touchLayer.classList.contains('mode-defense');
+      const noBallInMatch =
+        this.touchLayer.classList.contains('mode-match') &&
+        !this.touchLayer.classList.contains('mode-attack');
       this.shootPointerId = null;
       resetShootVisual();
-      this.callbacks.onVirtualShoot(false);
+      if (wasRun) {
+        this.callbacks.onTriggerRun();
+      } else if (wasLoft) {
+        this.callbacks.onVirtualLoft(false);
+      } else if (isDefendingNow) {
+        this.callbacks.onVirtualShoot(false);
+        this.callbacks.onTackle();
+      } else {
+        this.callbacks.onVirtualShoot(false);
+        if (noBallInMatch) {
+          this.callbacks.onCallPass();
+        }
+      }
     };
     shootBtn.addEventListener('pointerup', endShoot);
-    shootBtn.addEventListener('pointercancel', endShoot);
+    shootBtn.addEventListener('pointercancel', (e) => {
+      if (this.shootPointerId !== e.pointerId) return;
+      e.stopPropagation();
+      // Never accidentally fire a pass/shot on a stray browser pointercancel!
+      this.shootPointerId = null;
+      resetShootVisual();
+      this.callbacks.onCancelVirtualShoot();
+    });
 
+    // Hold-to-sprint button (press and hold to sprint, release to stop)
     const sprintBtn = this.root.querySelector('#touch-sprint') as HTMLButtonElement;
     sprintBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      sprintBtn.classList.add('pressed');
-      this.callbacks.onVirtualSprint(true);
+      haptic(8);
+      try {
+        sprintBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      this.sprintPointerId = e.pointerId;
+      this.sprintHeld = true;
+      sprintBtn.classList.add('pressed', 'toggled');
+      syncSprintState();
     });
-    const endSprint = () => {
-      sprintBtn.classList.remove('pressed');
-      this.callbacks.onVirtualSprint(false);
+    const endSprint = (e: PointerEvent) => {
+      if (this.sprintPointerId !== null && e.pointerId !== this.sprintPointerId) return;
+      e.stopPropagation();
+      this.sprintPointerId = null;
+      this.sprintHeld = false;
+      sprintBtn.classList.remove('pressed', 'toggled');
+      syncSprintState();
     };
     sprintBtn.addEventListener('pointerup', endSprint);
     sprintBtn.addEventListener('pointercancel', endSprint);
 
     this.root.querySelector('#touch-recall')!.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      haptic(8);
       this.callbacks.onRecallBall();
+    });
+    this.root.querySelector('#touch-tackle')!.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      haptic(18);
+      this.callbacks.onTackle();
+    });
+
+    // Dedicated mobile Skill Move button (8-direction radial swipe wheel):
+    // Tap = selected skill (default: 룰렛)
+    // ▲ UP = 레인보우, ↗ UP-RIGHT = 룰렛, ▶ RIGHT = 플립플랩, ↘/↙ DOWN-SIDE = 호날두 촙,
+    // ▼ DOWN = 치달, ◀ LEFT = 크로케타, ↖ UP-LEFT = 헛다리
+    const skillBtn = this.root.querySelector('#touch-skill') as HTMLButtonElement;
+    const skillMain = this.root.querySelector('#touch-skill-main') as HTMLElement;
+    const skillSub = this.root.querySelector('#touch-skill-sub') as HTMLElement;
+    const skillWheel = this.root.querySelector('#touch-skill-wheel') as HTMLElement | null;
+    const skillNodes = skillWheel
+      ? Array.from(skillWheel.querySelectorAll<HTMLElement>('.sk-node'))
+      : [];
+    const getQuickSkillShort = (id: SkillMoveId) =>
+      SKILL_MOVES.find((sk) => sk.id === id)?.shortName ?? '룰렛';
+    const highlightSkillNode = (cls: string | null) => {
+      skillNodes.forEach((n) => n.classList.toggle('active', cls !== null && n.classList.contains(cls)));
+    };
+    const resetSkillBtn = () => {
+      this.skillSwipeDir = null;
+      skillBtn.classList.remove('pressed', 'swiping');
+      skillWheel?.classList.remove('open');
+      highlightSkillNode(null);
+      skillBtn.style.transform = '';
+      skillMain.textContent = '개인기';
+      skillSub.textContent = getQuickSkillShort(this.selectedQuickSkillId);
+    };
+
+    const SKILL_SECTORS: Array<{
+      cls: string;
+      id: SkillMoveId;
+      main: string;
+      sub: string;
+    }> = [
+      { cls: 'sk-e', id: 'elastico', main: '플립플랩 ▶', sub: '탈압박' },
+      { cls: 'sk-se', id: 'ronaldo_chop', main: '↘ 호날두 촙', sub: '컷인' },
+      { cls: 'sk-s', id: 'knock_on', main: '▼ 치달', sub: '부스트' },
+      { cls: 'sk-sw', id: 'ronaldo_chop', main: '↙ 호날두 촙', sub: '컷인' },
+      { cls: 'sk-w', id: 'croqueta', main: '◀ 크로케타', sub: '돌파' },
+      { cls: 'sk-nw', id: 'stepover', main: '↖ 헛다리', sub: '페인트' },
+      { cls: 'sk-n', id: 'rainbow', main: '▲ 레인보우', sub: '플릭' },
+      { cls: 'sk-ne', id: 'roulette', main: '↗ 룰렛', sub: '턴' },
+    ];
+
+    skillBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      haptic(12);
+      try {
+        skillBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      this.skillPointerId = e.pointerId;
+      this.skillOriginX = e.clientX;
+      this.skillOriginY = e.clientY;
+      this.skillSwipeDir = this.selectedQuickSkillId;
+      skillBtn.classList.add('pressed');
+      skillWheel?.classList.add('open');
+      highlightSkillNode(null);
+    });
+
+    skillBtn.addEventListener('pointermove', (e) => {
+      if (this.skillPointerId !== e.pointerId) return;
+      e.stopPropagation();
+      const dx = e.clientX - this.skillOriginX;
+      const dy = e.clientY - this.skillOriginY;
+      const dist = Math.hypot(dx, dy);
+      const clampedX = Math.max(-22, Math.min(22, dx * 0.5));
+      const clampedY = Math.max(-22, Math.min(22, dy * 0.5));
+      skillBtn.style.transform = `translate(${clampedX}px, ${clampedY}px) scale(0.95)`;
+
+      const threshold = 16;
+      if (dist < threshold) {
+        this.skillSwipeDir = this.selectedQuickSkillId;
+        skillBtn.classList.remove('swiping');
+        highlightSkillNode(null);
+        skillMain.textContent = '개인기';
+        skillSub.textContent = getQuickSkillShort(this.selectedQuickSkillId);
+      } else {
+        // Map angle (0 = right, +90 = down, 180 = left, -90 = up) into 8 sectors of 45°
+        let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+        if (deg < 0) deg += 360;
+        const idx = Math.round(deg / 45) % 8;
+        const sector = SKILL_SECTORS[idx];
+        this.skillSwipeDir = sector.id;
+        skillBtn.classList.add('swiping');
+        highlightSkillNode(sector.cls);
+        skillMain.textContent = sector.main;
+        skillSub.textContent = sector.sub;
+      }
+    });
+
+    const endSkill = (e: PointerEvent) => {
+      if (this.skillPointerId !== null && e.pointerId !== this.skillPointerId) return;
+      e.stopPropagation();
+      const chosen = this.skillSwipeDir ?? this.selectedQuickSkillId;
+      this.skillPointerId = null;
+      resetSkillBtn();
+      haptic(16);
+      this.callbacks.onSkill(chosen);
+    };
+    skillBtn.addEventListener('pointerup', endSkill);
+    skillBtn.addEventListener('pointercancel', () => {
+      this.skillPointerId = null;
+      resetSkillBtn();
     });
     this.root.querySelector('#touch-call-pass')!.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      haptic(10);
       this.callbacks.onCallPass();
     });
-    this.root.querySelector('#touch-loft-pass')!.addEventListener('pointerdown', (e) => {
+    this.root.querySelector('#touch-trigger-run')!.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      this.callbacks.onLoftPass();
+      haptic(12);
+      this.callbacks.onTriggerRun();
     });
+    const touchLoftBtn = this.root.querySelector('#touch-loft-pass') as HTMLButtonElement;
+    touchLoftBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      haptic(12);
+      this.loftPointerId = e.pointerId;
+      try {
+        touchLoftBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      touchLoftBtn.classList.add('pressed');
+      this.callbacks.onVirtualLoft(true);
+    });
+    const endLoft = (e: PointerEvent) => {
+      if (this.loftPointerId !== null && e.pointerId !== this.loftPointerId) return;
+      e.stopPropagation();
+      this.loftPointerId = null;
+      touchLoftBtn.classList.remove('pressed');
+      this.callbacks.onVirtualLoft(false);
+    };
+    touchLoftBtn.addEventListener('pointerup', endLoft);
+    touchLoftBtn.addEventListener('pointercancel', endLoft);
 
     // Quick keyboard Enter/Space to advance goal banner
     window.addEventListener('keydown', (e) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (this.lastPhase === 'goal' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         this.callbacks.onRetry();
@@ -633,7 +1519,11 @@ export class GameHud {
   private syncOpponentDropdowns(profile: PlayerProfile): void {
     const home = getClubById(profile.clubId);
     const opp = getClubById(profile.opponentClubId);
-    this.msbHomeLabel.innerHTML = `<span class="kit-dot" style="background:${home.kit.jersey}"></span><strong>${home.displayName}</strong> <small>OVR ${home.ovr}</small>`;
+    const msbHtml = `<span class="kit-dot" style="background:${home.kit.jersey}"></span><strong>${this.escapeHtml(home.displayName)}</strong> <small>OVR ${home.ovr}</small>`;
+    if (msbHtml !== this.lastMsbHomeHtml) {
+      this.lastMsbHomeHtml = msbHtml;
+      this.msbHomeLabel.innerHTML = msbHtml;
+    }
 
     this.selectedOppLeague = opp.league;
     if (this.selOppLeague.value !== opp.league) {
@@ -648,6 +1538,155 @@ export class GameHud {
       this.selOppClub.innerHTML = nextHtml;
     }
     this.selOppClub.value = clubs.some((c) => c.id === opp.id) ? opp.id : (clubs[0]?.id ?? opp.id);
+  }
+
+  private openSaveModal(): void {
+    this.saveStatusMessage = '';
+    this.renderSaveModal();
+    this.saveOverlay.classList.remove('hidden');
+  }
+
+  private renderSaveModal(): void {
+    const slots = this.callbacks.onGetSaveSlots();
+    const el = this.saveOverlay.querySelector('#save-body')!;
+    const statusHtml = this.saveStatusMessage
+      ? `<div class="save-status ${this.saveStatusTone}">${this.escapeHtml(this.saveStatusMessage)}</div>`
+      : '';
+
+    const cur = this.latestSnapshot;
+    const curSummary = cur
+      ? `${this.escapeHtml(getClubById(cur.career.clubId).displayName)} · ${this.escapeHtml(cur.profile.name)} (#${cur.profile.number}) · S${cur.career.season} ${Math.min(cur.career.round, cur.career.totalRounds)}/${cur.career.totalRounds}R · OVR ${calcOvr(cur.stats)}`
+      : '';
+
+    el.innerHTML = `
+      <div class="goal-kicker">저장 및 백업</div>
+      <h2>세이브 파일 관리</h2>
+      <p class="modal-sub">현재 커리어: <strong>${curSummary || '자동 저장 중'}</strong></p>
+      ${statusHtml}
+      <div class="save-file-actions">
+        <button id="btn-save-export" class="btn-primary" type="button">${icon('download')}<span>파일 저장 (.json)</span></button>
+        <button id="btn-save-import" class="btn-secondary" type="button">${icon('upload')}<span>파일 불러오기</span></button>
+      </div>
+      <div class="sky-setting-box">
+        <strong>하늘 / 시간대 설정</strong>
+        <div class="sky-chips" id="modal-sky-chips">
+          <button type="button" class="sky-chip ${cur?.skyPreset === 'day' || !cur ? 'active' : ''}" data-sky="day">${icon('sun')}<span>낮</span></button>
+          <button type="button" class="sky-chip ${cur?.skyPreset === 'sunset' ? 'active' : ''}" data-sky="sunset">${icon('sunset')}<span>노을</span></button>
+          <button type="button" class="sky-chip ${cur?.skyPreset === 'night' ? 'active' : ''}" data-sky="night">${icon('moon')}<span>밤</span></button>
+          <button type="button" class="sky-chip incursion ${cur?.skyPreset === 'incursion' ? 'active' : ''}" data-sky="incursion">${icon('alert')}<span>인커전</span></button>
+        </div>
+        <strong class="spaced">날씨 설정</strong>
+        <div class="sky-chips" id="modal-weather-chips">
+          <button type="button" class="sky-chip ${cur?.weatherPreset === 'clear' || !cur ? 'active' : ''}" data-weather="clear">${icon('sun')}<span>화창</span></button>
+          <button type="button" class="sky-chip ${cur?.weatherPreset === 'rain' ? 'active' : ''}" data-weather="rain">${icon('rain')}<span>비</span></button>
+          <button type="button" class="sky-chip ${cur?.weatherPreset === 'snow' ? 'active' : ''}" data-weather="snow">${icon('snow')}<span>눈</span></button>
+          <button type="button" class="sky-chip ${cur?.weatherPreset === 'fog' ? 'active' : ''}" data-weather="fog">${icon('fog')}<span>안개</span></button>
+        </div>
+        <strong class="spaced">모바일 개인기 버튼 (탭 기본 기술)</strong>
+        <div class="sky-chips" id="modal-skill-chips">
+          ${SKILL_MOVES.map(
+            (sk) =>
+              `<button type="button" class="sky-chip ${sk.id === this.selectedQuickSkillId ? 'active' : ''}" data-quick-skill="${sk.id}">${sk.shortName}</button>`
+          ).join('')}
+        </div>
+      </div>
+      <div class="save-slots-list">
+        ${slots
+          .map((slot, idx) => {
+            if (!slot) {
+              return `
+              <div class="save-slot-row empty">
+                <div class="save-slot-info">
+                  <strong>슬롯 ${idx + 1} · 비어 있음</strong>
+                  <small>브라우저 빠른 저장 슬롯</small>
+                </div>
+                <div class="save-slot-btns">
+                  <button type="button" class="btn-secondary btn-sm" data-slot-save="${idx}">현재 저장</button>
+                </div>
+              </div>`;
+            }
+            const roundLabel =
+              slot.round > slot.totalRounds ? '시즌 종료' : `${slot.round}/${slot.totalRounds}R`;
+            return `
+            <div class="save-slot-row filled">
+              <div class="save-slot-info">
+                <strong>슬롯 ${idx + 1} · ${this.escapeHtml(slot.clubName)} (${this.escapeHtml(slot.playerName)})</strong>
+                <small>S${slot.season} ${roundLabel} · LV ${slot.level} · OVR ${slot.ovr} · 통산 ${slot.careerGoals}골 · ${formatSaveTimestamp(slot.savedAt)}</small>
+              </div>
+              <div class="save-slot-btns">
+                <button type="button" class="btn-primary btn-sm" data-slot-load="${idx}">불러오기</button>
+                <button type="button" class="btn-secondary btn-sm" data-slot-save="${idx}">덮어쓰기</button>
+                <button type="button" class="btn-ghost btn-sm" data-slot-del="${idx}">삭제</button>
+              </div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+      <div class="modal-actions row spaced">
+        <button id="btn-save-close" class="btn-ghost" type="button">닫기</button>
+      </div>
+    `;
+
+    el.querySelector('#btn-save-export')!.addEventListener('click', () => {
+      const filename = this.callbacks.onExportSave();
+      this.saveStatusMessage = `다운로드 완료: ${filename}`;
+      this.saveStatusTone = 'good';
+      this.renderSaveModal();
+    });
+    el.querySelector('#btn-save-import')!.addEventListener('click', () => {
+      this.saveFileInput.click();
+    });
+    el.querySelectorAll<HTMLButtonElement>('#modal-sky-chips [data-sky]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.sky as 'day' | 'sunset' | 'night' | 'incursion';
+        this.callbacks.onSetSkyPreset(preset);
+        this.renderSaveModal();
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('#modal-weather-chips [data-weather]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.weather as 'clear' | 'rain' | 'snow' | 'fog';
+        this.callbacks.onSetWeatherPreset(preset);
+        this.renderSaveModal();
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('#modal-skill-chips [data-quick-skill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.quickSkill as SkillMoveId;
+        this.setQuickSkillId(id);
+        this.renderSaveModal();
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-slot-save]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.slotSave);
+        this.callbacks.onSaveSlot(idx);
+        this.saveStatusMessage = `슬롯 ${idx + 1}에 저장했습니다.`;
+        this.saveStatusTone = 'good';
+        this.renderSaveModal();
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-slot-load]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.slotLoad);
+        const ok = this.callbacks.onLoadSlot(idx);
+        if (ok) {
+          this.saveOverlay.classList.add('hidden');
+        }
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-slot-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.slotDel);
+        this.callbacks.onDeleteSlot(idx);
+        this.saveStatusMessage = `슬롯 ${idx + 1}을 삭제했습니다.`;
+        this.saveStatusTone = 'info';
+        this.renderSaveModal();
+      });
+    });
+    el.querySelector('#btn-save-close')!.addEventListener('click', () => {
+      this.saveOverlay.classList.add('hidden');
+    });
   }
 
   private openSquadModal(): void {
@@ -668,7 +1707,7 @@ export class GameHud {
           const isMe = isHome && sl.label === p.position;
           return `<div class="sq-row ${isMe ? 'me' : ''}">
             <span class="sq-pos">${sl.label}</span>
-            <span class="sq-name">${isMe ? `${p.name} (나 · #${p.number})` : (sl.playerName ?? '-')}</span>
+            <span class="sq-name">${isMe ? `${this.escapeHtml(p.name)} (나 · #${p.number})` : this.escapeHtml(sl.playerName ?? '-')}</span>
             <strong class="sq-ovr">${isMe ? 'MY' : (sl.ovr ?? '')}</strong>
           </div>`;
         })
@@ -676,7 +1715,7 @@ export class GameHud {
 
     const el = this.squadOverlay.querySelector('#squad-body')!;
     el.innerHTML = `
-      <div class="goal-kicker">REAL SQUAD · FC27 DATA</div>
+      <div class="goal-kicker">실제 구단 로스터 · FC27 데이터</div>
       <h2>선발 라인업 (4-3-3)</h2>
       <div class="squad-grid">
         <div class="squad-col">
@@ -696,7 +1735,7 @@ export class GameHud {
           ${renderXI(awayXI, false)}
         </div>
       </div>
-      <div class="modal-actions row" style="margin-top:16px;">
+      <div class="modal-actions row spaced">
         <button id="btn-sq-close" class="btn-primary" type="button">닫기</button>
       </div>
     `;
@@ -720,9 +1759,9 @@ export class GameHud {
     const el = this.profileOverlay.querySelector('#profile-body')!;
 
     el.innerHTML = `
-      <div class="goal-kicker">K LEAGUE 1 CAREER</div>
+      <div class="goal-kicker">K리그 1 커리어</div>
       <h2>내 선수 만들기</h2>
-      <p class="modal-sub">K리그 1 구단 중 입단할 팀을 고르고 나만의 선수로 커리어를 시작하세요!</p>
+      <p class="modal-sub">입단할 K리그 1 구단을 고르고 선수 프로필을 설정하세요</p>
       <div class="profile-form">
         <div class="pf-field">
           <label>입단 팀 선택 (K리그 1 · 12개 구단)</label>
@@ -742,7 +1781,7 @@ export class GameHud {
         <div class="pf-row">
           <div class="pf-field grow">
             <label for="pf-name">선수 이름</label>
-            <input id="pf-name" type="text" maxlength="12" value="${p.name}" placeholder="STRIKER" />
+            <input id="pf-name" type="text" maxlength="12" value="${this.escapeHtml(p.name)}" placeholder="STRIKER" />
           </div>
           <div class="pf-field num">
             <label for="pf-num">등번호</label>
@@ -886,16 +1925,32 @@ export class GameHud {
     }
     const el = this.seasonOverlay.querySelector('#season-body')!;
     el.innerHTML = `
-      <div class="goal-kicker">SEASON ${sum.season} COMPLETE · ${sum.leagueName}</div>
+      <div class="goal-kicker">시즌 ${sum.season} 종료 · ${sum.leagueName}</div>
       <div class="season-grade-ring grade-${sum.grade}">${sum.grade}</div>
-      <h2>${sum.wonTitle ? `🏆 ${sum.leagueName} 우승!` : `시즌 ${sum.season} 결산`}</h2>
-      <p class="modal-sub">${sum.clubName} · 최종 ${sum.rank}위 (${sum.w}승 ${sum.d}무 ${sum.l}패 · 승점 ${sum.pts}) · 직접 출전 ${sum.liveMatches}경기</p>
+      <h2>${sum.wonTitle ? `${icon('trophy')}<span>${sum.leagueName} 우승</span>` : `시즌 ${sum.season} 결산`}</h2>
+      <p class="modal-sub">${sum.clubName}${sum.age ? ` · ${sum.age}세` : ''} · 최종 ${sum.rank}위 (${sum.w}승 ${sum.d}무 ${sum.l}패 · 승점 ${sum.pts}) · 직접 출전 ${sum.liveMatches}경기</p>
       <div class="goal-stats">
         <div><span>시즌 득점</span><strong>${sum.userGoals}<small>골</small></strong></div>
+        <div><span>시즌 도움</span><strong>${sum.userAssists ?? 0}<small>도움</small></strong></div>
         <div><span>평균 평점</span><strong>${sum.avgRating.toFixed(1)}</strong></div>
-        <div><span>시즌 보상</span><strong>+${sum.spBonus}<small> SP</small></strong></div>
-        <div><span>상금 / 가치</span><strong>+${formatMoneyK(sum.prizeK)}</strong></div>
+        <div><span>상금 / 보상</span><strong>+${formatMoneyK(sum.prizeK)}</strong></div>
       </div>
+      ${
+        sum.promotedTo
+          ? `<div class="pr-banner promo"><strong>${sum.promotedTo} 승격 확정</strong><span>다음 시즌부터 상위 리그에서 경쟁합니다 (+${sum.liveMatches >= 5 ? 2 : 1} SP 보너스)</span></div>`
+          : sum.relegatedTo
+            ? `<div class="pr-banner releg"><strong>${sum.relegatedTo} 강등</strong><span>다음 시즌 승격을 노려 다시 도전하세요</span></div>`
+            : ''
+      }
+      ${
+        sum.promotedClubNames?.length || sum.relegatedClubNames?.length
+          ? `<div class="pr-movement-meta">${
+              sum.promotedClubNames?.length ? `<span>승격: ${sum.promotedClubNames.join(', ')}</span>` : ''
+            }${
+              sum.relegatedClubNames?.length ? `<span>강등: ${sum.relegatedClubNames.join(', ')}</span>` : ''
+            }</div>`
+          : ''
+      }
       ${
         sum.awards.length
           ? `<div class="goal-tags">${sum.awards.map((a) => `<span class="goal-chip chip-gold">${a}</span>`).join('')}</div>`
@@ -922,7 +1977,7 @@ export class GameHud {
     const c = s.career;
     const ovr = calcOvr(s.stats);
     const leagueName = getLeagueDisplayName(c.league);
-    const key = `${this.activeHubTab}|${this.seasonSubTab}|${s.profile.clubId}|${s.profile.opponentClubId}|${c.league}|${c.season}|${c.round}|${c.sp}|${c.cashK}|${c.wageK}|${c.coachCampsUsed}|${c.rejectedClubIds.join(',')}|${c.matchesPlayed}|${c.seasonGoals}|${c.careerGoals}|${ovr}|${s.stats.dribble}|${s.stats.shooting}|${s.stats.speed}|${s.stats.control}|${s.stats.xp}|${c.pendingSeasonSummary ? 1 : 0}`;
+    const key = `${this.activeHubTab}|${this.seasonSubTab}|${this.selectedDrillId}|${this.selectedPlayStyle}|${c.trainingSessionsLeft ?? 2}|${s.profile.name}|${s.profile.number}|${s.profile.position}|${s.profile.clubId}|${s.profile.opponentClubId}|${s.profile.bootColor}|${c.league}|${c.season}|${c.age}|${c.round}|${c.sp}|${c.cashK}|${c.wageK}|${c.form}|${c.wins}|${c.draws}|${c.losses}|${c.marketValueM}|${c.trophies.length}|${c.recentResults.length}|${c.history.length}|${c.coachCampsUsed}|${c.extraTrainingsBought ?? 0}|${c.recoveryBuffActive ? 1 : 0}|${c.skillSessionsUsed ?? 0}|${(c.ownedItems ?? []).join(',')}|${c.rejectedClubIds.join(',')}|${c.counterOfferUsedSeason ?? 0}|${c.contractRenewedSeason ?? 0}|${(c.incomingOfferIds ?? []).join(',')}|${this.counterOfferLeague}|${this.counterOfferClubId}|${c.matchesPlayed}|${c.seasonGoals}|${c.careerGoals}|${ovr}|${s.stats.level}|${s.stats.dribble}|${s.stats.shooting}|${s.stats.speed}|${s.stats.control}|${s.stats.xp}|${s.stats.xpToNext}|${c.pendingSeasonSummary ? 1 : 0}`;
     if (key === this.lastHubKey) return;
     this.lastHubKey = key;
 
@@ -949,32 +2004,43 @@ export class GameHud {
     if (this.activeHubTab === 'home') {
       const homeBody = this.root.querySelector('#hub-home-body')!;
       let heroHtml = '';
+      const roleInfo = getSquadRoleInfo(c, ovr);
       if (nextFix) {
         const opp = getClubById(nextFix.oppClubId);
         heroHtml = `
           <div class="hub-hero-match">
-            <div class="hub-hero-meta">
-              <span class="hub-badge-gold">${leagueName} · S${c.season} ${nextFix.round}/${c.totalRounds}R (${nextFix.isHome ? '홈' : '원정'})</span>
-              <span class="hub-badge-form">컨디션: ${c.form}</span>
+            <div class="hub-hero-top">
+              <div class="hub-hero-meta">
+                <span class="hub-badge-gold">${leagueName} · S${c.season} ${nextFix.round}/${c.totalRounds}R (${nextFix.isHome ? '홈' : '원정'})</span>
+                <span class="squad-role-badge role-${roleInfo.role}">${roleInfo.label}${roleInfo.entryMinute > 0 ? ` · ${roleInfo.entryMinute}' 교체` : ''}</span>
+                <span class="hub-badge-form">컨디션 ${c.form}</span>
+              </div>
+              <span class="drill-meta">${completedRounds}/${c.totalRounds}R 완료 (${progressPct}%)</span>
+            </div>
+            <div class="hub-hero-main">
+              <div class="hub-hero-teams">
+                <div class="ht-team">
+                  <span class="kit-dot lg" style="background:${homeClub.kit.jersey}"></span>
+                  <div><strong>${homeClub.displayName}</strong><small>OVR ${homeClub.ovr}</small></div>
+                </div>
+                <span class="ht-vs">VS</span>
+                <div class="ht-team right">
+                  <div><strong>${opp.displayName}</strong><small>OVR ${opp.ovr}</small></div>
+                  <span class="kit-dot lg" style="background:${opp.kit.jersey}"></span>
+                </div>
+              </div>
+              <div class="hub-hero-actions">
+                <div class="play-style-toggle" role="group" aria-label="경기 진행 방식">
+                  <button type="button" class="pst-btn${this.selectedPlayStyle === 'full' ? ' active' : ''}" data-play-style="full">90분</button>
+                  <button type="button" class="pst-btn${this.selectedPlayStyle === 'highlights' ? ' active' : ''}" data-play-style="highlights">하이라이트</button>
+                </div>
+                <button id="btn-hub-league-go" class="btn-primary hub-hero-cta" type="button">${leagueName} 경기 출전</button>
+                <button id="btn-hub-quick-sim" class="btn-secondary btn-sm" type="button" title="빠른 시뮬은 XP와 시즌 우승 SP 보상이 적습니다">${icon('bolt')}<span>빠른 시뮬</span></button>
+              </div>
             </div>
             <div class="season-progress">
               <div class="season-progress-bar"><div class="season-progress-fill" style="width:${progressPct}%"></div></div>
-              <span>${completedRounds}/${c.totalRounds}R 완료 (${progressPct}%) · 주급 €${c.wageK}K · 보유 ${formatMoneyK(c.cashK)}</span>
-            </div>
-            <div class="hub-hero-teams">
-              <div class="ht-team">
-                <span class="kit-dot lg" style="background:${homeClub.kit.jersey}"></span>
-                <div><strong>${homeClub.displayName}</strong><small>OVR ${homeClub.ovr}</small></div>
-              </div>
-              <span class="ht-vs">VS</span>
-              <div class="ht-team right">
-                <div><strong>${opp.displayName}</strong><small>OVR ${opp.ovr}</small></div>
-                <span class="kit-dot lg" style="background:${opp.kit.jersey}"></span>
-              </div>
-            </div>
-            <div class="hub-hero-actions">
-              <button id="btn-hub-league-go" class="btn-primary hub-hero-cta" type="button">${leagueName} 경기 출전</button>
-              <button id="btn-hub-quick-sim" class="btn-secondary btn-sm" type="button" title="빠른 시뮬은 XP/시즌 우승 SP 보상이 적습니다">⚡ 빠른 시뮬</button>
+              <span>${roleInfo.nextGoalText}</span>
             </div>
           </div>
         `;
@@ -982,16 +2048,16 @@ export class GameHud {
         heroHtml = `
           <div class="hub-hero-match season-done">
             <div class="hub-hero-meta">
-              <span class="hub-badge-gold">${leagueName} 시즌 ${c.season} 종료!</span>
-              <span class="hub-badge-form">최종 순위 ${rank}위</span>
+              <span class="hub-badge-gold">${leagueName} 시즌 ${c.season} 종료</span>
+              <span class="hub-badge-form">최종 ${rank}위</span>
             </div>
             <div class="season-progress">
               <div class="season-progress-bar"><div class="season-progress-fill" style="width:100%"></div></div>
-              <span>${c.totalRounds}/${c.totalRounds}R 완주! · 보유 ${formatMoneyK(c.cashK)}</span>
+              <span>${c.totalRounds}/${c.totalRounds}R 완주 · 보유 ${formatMoneyK(c.cashK)}</span>
             </div>
-            <h3 class="season-done-title">${rank === 1 ? `🏆 ${leagueName} 우승 달성!` : `시즌 ${c.season} 최종 ${rank}위 마감!`}</h3>
-            <p class="modal-sub" style="margin-bottom:14px;">득점 ${c.seasonGoals}골 · 평균 평점 ${avgRating} · 시장가치 €${c.marketValueM}M</p>
-            <button id="btn-hub-next-season" class="btn-primary hub-hero-cta" type="button">시즌 ${c.season + 1} 개막하기</button>
+            <h3 class="season-done-title">${rank === 1 ? `${leagueName} 우승` : `시즌 ${c.season} 최종 ${rank}위`}</h3>
+            <p class="modal-sub tight">득점 ${c.seasonGoals}골 · 평균 평점 ${avgRating} · 시장가치 €${c.marketValueM}M</p>
+            <button id="btn-hub-next-season" class="btn-primary hub-hero-cta" type="button">시즌 ${c.season + 1} 개막</button>
           </div>
         `;
       }
@@ -1010,7 +2076,7 @@ export class GameHud {
               </div>`
             )
             .join('')
-        : `<div class="empty-note">아직 경기 기록이 없습니다. 첫 리그 경기에 출전해 보세요!</div>`;
+        : `<div class="empty-note">아직 경기 기록이 없습니다. 첫 리그 경기에 출전해 보세요.</div>`;
 
       homeBody.innerHTML = `
         ${heroHtml}
@@ -1027,6 +2093,13 @@ export class GameHud {
         </div>
       `;
 
+      homeBody.querySelectorAll<HTMLButtonElement>('.pst-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const style = (btn.dataset.playStyle as MatchPlayStyle) || 'full';
+          this.selectedPlayStyle = style;
+          this.callbacks.onSetMatchPlayStyle(style);
+        });
+      });
       homeBody.querySelector('#btn-hub-league-go')?.addEventListener('click', () => {
         this.callbacks.onStartLeagueMatch();
       });
@@ -1086,11 +2159,12 @@ export class GameHud {
       const campCostK = getCoachCampCostK(c.coachCampsUsed);
       const campLeft = Math.max(0, MAX_COACH_CAMPS_PER_SEASON - c.coachCampsUsed);
 
+      const agePhase = getAgePhaseInfo(c.age ?? 18);
       growBody.innerHTML = `
         <div class="sp-banner">
           <div>
-            <strong>사용 가능 스탯 포인트 (LV ${s.stats.level} · ${s.stats.xp}/${s.stats.xpToNext} XP)</strong>
-            <small>레벨업 +2 SP · 실전 리그 승 +1 SP · 해트트릭 +1 SP · 시즌 우승(실전5경기+) +3 SP (시뮬 +1 SP)</small>
+            <strong>사용 가능 스탯 포인트 (만 ${c.age ?? 18}세 · ${agePhase.label} · LV ${s.stats.level} · ${s.stats.xp}/${s.stats.xpToNext} XP)</strong>
+            <small>성장 보정 ${Math.round((agePhase.xpMult - 1) * 100) >= 0 ? `+${Math.round((agePhase.xpMult - 1) * 100)}%` : `${Math.round((agePhase.xpMult - 1) * 100)}%`} · 레벨업 +2 SP · 실전 리그 승 +1 SP · 시즌 우승 +3 SP</small>
           </div>
           <span class="sp-badge">${c.sp} SP</span>
         </div>
@@ -1109,12 +2183,12 @@ export class GameHud {
               <div class="grow-card">
                 <div class="grow-top">
                   <span class="grow-label">${st.label}</span>
-                  <strong class="grow-val" style="color:${st.color}">${st.val}</strong>
+                  <strong class="grow-val">${st.val}</strong>
                 </div>
-                <div class="stat-track lg"><div class="stat-fill" style="width:${st.val}%;background:${st.color}"></div></div>
+                <div class="stat-track lg"><div class="stat-fill accent" style="width:${st.val}%"></div></div>
                 <div class="grow-effect">${st.effect}</div>
                 <button type="button" class="btn-grow" data-stat="${st.key}" ${disabled ? 'disabled' : ''}>
-                  ${st.val >= 99 ? 'MAX 도달' : `+1 강화 (${cost} SP)`}
+                  ${st.val >= 99 ? '최대 도달' : `+1 강화 (${cost} SP)`}
                 </button>
               </div>`;
             })
@@ -1122,7 +2196,7 @@ export class GameHud {
         </div>
         <div class="coach-camp-bar">
           <div>
-            <strong>🏋️ 개인 전담 코치 캠프 (+90 XP · 시즌 잔여 ${campLeft}/${MAX_COACH_CAMPS_PER_SEASON}회)</strong>
+            <strong>${icon('activity')}<span>개인 전담 코치 캠프 (+90 XP · 시즌 잔여 ${campLeft}/${MAX_COACH_CAMPS_PER_SEASON}회)</span></strong>
             <small>보유 자금 ${formatMoneyK(c.cashK)} (주급 €${c.wageK}K · 이적 계약금 / 시즌 상금으로 획득)</small>
           </div>
           <button type="button" id="btn-coach-camp" class="btn-secondary btn-sm" ${campLeft <= 0 || c.cashK < campCostK ? 'disabled' : ''}>
@@ -1131,7 +2205,11 @@ export class GameHud {
         </div>
         <div class="grow-footer">
           <span>통산 트로피: ${c.trophies.length > 0 ? c.trophies.join(' · ') : '아직 없음'}</span>
-          <button type="button" id="btn-reset-career" class="btn-ghost btn-sm">새 커리어 시작</button>
+          <div class="grow-footer-actions">
+            <button type="button" id="btn-cheat-ovr88" class="btn-ghost btn-sm" title="단축키: F9">${icon('bolt')}<span>OVR 88 치트 (F9)</span></button>
+            <button type="button" id="btn-retire-career" class="btn-ghost btn-sm btn-accent-text">${icon('logOut')}<span>은퇴하기</span></button>
+            <button type="button" id="btn-reset-career" class="btn-ghost btn-sm">새 커리어 시작</button>
+          </div>
         </div>
       `;
 
@@ -1143,6 +2221,14 @@ export class GameHud {
       });
       growBody.querySelector('#btn-coach-camp')?.addEventListener('click', () => {
         this.callbacks.onBuyCoachCamp();
+      });
+      growBody.querySelector('#btn-cheat-ovr88')?.addEventListener('click', () => {
+        this.callbacks.onCheatOvr88();
+      });
+      growBody.querySelector('#btn-retire-career')?.addEventListener('click', () => {
+        if (confirm('은퇴식을 진행하고 현재 커리어를 명예의 전당으로 마무리할까요?')) {
+          this.callbacks.onRetire();
+        }
       });
       growBody.querySelector('#btn-reset-career')?.addEventListener('click', () => {
         if (confirm('현재 시즌 기록과 스탯을 초기화하고 새 커리어를 시작할까요?')) {
@@ -1159,6 +2245,7 @@ export class GameHud {
           <button type="button" class="sub-tab ${this.seasonSubTab === 'standings' ? 'active' : ''}" data-sub="standings">순위표</button>
           <button type="button" class="sub-tab ${this.seasonSubTab === 'fixtures' ? 'active' : ''}" data-sub="fixtures">일정 (R1~R${c.totalRounds})</button>
           <button type="button" class="sub-tab ${this.seasonSubTab === 'scorers' ? 'active' : ''}" data-sub="scorers">득점왕 랭킹</button>
+          <button type="button" class="sub-tab ${this.seasonSubTab === 'assists' ? 'active' : ''}" data-sub="assists">도움왕 랭킹</button>
           <button type="button" class="sub-tab ${this.seasonSubTab === 'history' ? 'active' : ''}" data-sub="history">역대 시즌 (${c.history.length})</button>
         </div>
       `;
@@ -1166,7 +2253,23 @@ export class GameHud {
       let bodyHtml = '';
       if (this.seasonSubTab === 'standings') {
         const rows = getSortedStandings(c);
+        const prInfo = getPromotionRelegationInfo(c.league);
+        const legendParts: string[] = [];
+        if (prInfo.promoteTo) {
+          legendParts.push(
+            `<span><span class="zone-dot promo"></span>승격권: 상위 ${prInfo.promoteTo.slots}팀 → ${getLeagueDisplayName(prInfo.promoteTo.league)}</span>`
+          );
+        }
+        if (prInfo.relegateTo) {
+          legendParts.push(
+            `<span><span class="zone-dot releg"></span>강등권: 하위 ${prInfo.relegateTo.slots}팀 → ${getLeagueDisplayName(prInfo.relegateTo.league)}</span>`
+          );
+        }
+        const zoneLegend = legendParts.length
+          ? `<div class="zone-legend" style="gap:14px;flex-wrap:wrap">${legendParts.join('')}</div>`
+          : '';
         bodyHtml = `
+          ${zoneLegend}
           <div class="table-wrap">
             <table class="league-table">
               <thead>
@@ -1187,9 +2290,17 @@ export class GameHud {
                     const club = getClubById(r.clubId);
                     const isMe = r.clubId === s.profile.clubId;
                     const gd = r.gf - r.ga;
-                    return `<tr class="${isMe ? 'me' : ''}">
+                    const isPromo = Boolean(prInfo.promoteTo && idx < prInfo.promoteTo.slots);
+                    const isReleg = Boolean(prInfo.relegateTo && idx >= rows.length - prInfo.relegateTo.slots);
+                    const zoneCls = isPromo ? 'promo-zone' : isReleg ? 'releg-zone' : '';
+                    const zoneTag = isPromo
+                      ? '<span class="table-zone-tag promo">승격</span>'
+                      : isReleg
+                        ? '<span class="table-zone-tag releg">강등</span>'
+                        : '';
+                    return `<tr class="${isMe ? 'me' : ''} ${zoneCls}">
                       <td><strong>${idx + 1}</strong></td>
-                      <td class="left"><span class="kit-dot sm" style="background:${club.kit.jersey}"></span> ${club.displayName}</td>
+                      <td class="left"><span class="kit-dot sm" style="background:${club.kit.jersey}"></span> ${club.displayName} ${zoneTag}</td>
                       <td>${r.played}</td>
                       <td>${r.w}</td>
                       <td>${r.d}</td>
@@ -1230,8 +2341,9 @@ export class GameHud {
               .join('')}
           </div>
         `;
-      } else if (this.seasonSubTab === 'scorers') {
-        const scorers = getSortedScorers(c).slice(0, 10);
+      } else if (this.seasonSubTab === 'scorers' || this.seasonSubTab === 'assists') {
+        const isAst = this.seasonSubTab === 'assists';
+        const rows = (isAst ? getSortedAssisters(c) : getSortedScorers(c)).slice(0, 10);
         bodyHtml = `
           <div class="table-wrap">
             <table class="league-table">
@@ -1240,18 +2352,18 @@ export class GameHud {
                   <th>순위</th>
                   <th class="left">선수</th>
                   <th class="left">소속 구단</th>
-                  <th>득점</th>
+                  <th>${isAst ? '도움' : '득점'}</th>
                 </tr>
               </thead>
               <tbody>
-                ${scorers
+                ${rows
                   .map((sc, idx) => {
                     const club = getClubById(sc.clubId);
                     return `<tr class="${sc.isUser ? 'me' : ''}">
                       <td><strong>${idx + 1}</strong></td>
                       <td class="left"><strong>${sc.name}</strong>${sc.isUser ? ' <small class="gold-tag">나</small>' : ''}</td>
                       <td class="left"><span class="kit-dot sm" style="background:${club.kit.jersey}"></span> ${club.displayName}</td>
-                      <td><strong>${sc.goals}골</strong></td>
+                      <td><strong>${sc.goals}${isAst ? '도움' : '골'}</strong></td>
                     </tr>`;
                   })
                   .join('')}
@@ -1267,8 +2379,8 @@ export class GameHud {
                   (h) => `<div class="fixture-row">
                     <span class="fx-round">S${h.season}</span>
                     <span class="fx-ha ${h.rank === 1 ? 'home' : 'away'}">${h.rank}위</span>
-                    <span class="fx-opp">${h.clubName} <small>${h.w}승 ${h.d}무 ${h.l}패 · ${h.userGoals}골 · 평점 ${h.avgRating.toFixed(1)}</small></span>
-                    <span class="fx-status ${h.rank === 1 ? 'W' : ''}">${h.topScorerWon ? '득점왕 👟' : h.rank === 1 ? '우승 🏆' : `${h.pts}점`}</span>
+                    <span class="fx-opp">${h.clubName} <small>${h.age ? `${h.age}세 · ` : ''}${h.w}승 ${h.d}무 ${h.l}패 · ${h.userGoals}골 · 평점 ${h.avgRating.toFixed(1)}</small></span>
+                    <span class="fx-status ${h.rank === 1 ? 'W' : ''}">${h.topScorerWon ? `${icon('award')}<span>득점왕</span>` : h.rank === 1 ? `${icon('trophy')}<span>우승</span>` : `${h.pts}점`}</span>
                   </div>`
                 )
                 .join('')}
@@ -1286,83 +2398,318 @@ export class GameHud {
       });
     }
 
-    // 4. TRANSFERS PANEL (window-gated, requirement-checked, negotiation odds!)
-    if (this.activeHubTab === 'transfer') {
-      const transferBody = this.root.querySelector('#hub-transfer-body')!;
-      const win = getTransferWindowStatus(c);
-      const offers = getTransferOffers(c, ovr);
-      const contractLocked = c.joinedSeason === c.season && c.round <= c.totalRounds;
+    // 4. TRAINING TAB SESSION CAP
+    if (this.activeHubTab === 'train') {
+      const left = c.trainingSessionsLeft ?? 2;
+      const badge = this.root.querySelector('#train-sessions-badge');
+      if (badge) {
+        badge.textContent = left > 0 ? (left > 2 ? `잔여 훈련 ${left}회 (대관 포함)` : `잔여 훈련 ${left}/2회`) : '훈련 횟수 소진 (경기 후 충전 · 상점 대관 가능)';
+        badge.classList.toggle('empty', left <= 0);
+      }
+      const startBtn = this.root.querySelector('#btn-start') as HTMLButtonElement | null;
+      if (startBtn) {
+        const isFree = this.selectedDrillId === 'free_shoot';
+        startBtn.disabled = !isFree && left <= 0;
+        startBtn.textContent = isFree
+          ? '자유 훈련 시작 (상시 가능 · XP 없음)'
+          : left > 0
+            ? left > 2
+              ? `선택한 훈련 시작 (남은 ${left}회)`
+              : `선택한 훈련 시작 (남은 ${left}/2회)`
+            : '이번 라운드 훈련 소진';
+      }
+    }
 
-      transferBody.innerHTML = `
-        <div class="window-status ${win.open ? 'open' : 'closed'}">
+    // 5. SHOP & ASSETS PANEL (wage spending hub)
+    if (this.activeHubTab === 'shop') {
+      const shopBody = this.root.querySelector('#hub-shop-body')!;
+      const bonuses = getOwnedItemBonuses(c);
+      const owned = new Set(c.ownedItems ?? []);
+
+      const campCostK = getCoachCampCostK(c.coachCampsUsed);
+      const campLeft = Math.max(0, MAX_COACH_CAMPS_PER_SEASON - c.coachCampsUsed);
+      const extraBought = c.extraTrainingsBought ?? 0;
+      const extraLeft = Math.max(0, MAX_EXTRA_TRAININGS_PER_ROUND - extraBought);
+      const extraCostK = getExtraTrainingCostK(extraBought);
+      const recoveryCostK = getRecoveryCareCostK();
+      const recoveryOn = Boolean(c.recoveryBuffActive);
+      const skillUsed = c.skillSessionsUsed ?? 0;
+      const skillLeft = Math.max(0, MAX_SKILL_SESSIONS_PER_SEASON - skillUsed);
+      const skillCostK = getSkillSessionCostK(skillUsed);
+
+      const gearItems = SHOP_ITEMS.filter((it) => it.category === 'gear');
+      const agentItems = SHOP_ITEMS.filter((it) => it.category === 'agent');
+      const assetItems = SHOP_ITEMS.filter((it) => it.category === 'asset');
+
+      const xpPctTotal = Math.round((bonuses.xpMult - 1) * 100);
+      const wagePctTotal = Math.round((bonuses.wageMult - 1) * 100);
+      const mvPctTotal = Math.round((bonuses.marketValueMult - 1) * 100);
+
+      const bonusPills: string[] = [];
+      if (xpPctTotal > 0) bonusPills.push(`XP +${xpPctTotal}%`);
+      if (wagePctTotal > 0) bonusPills.push(`수당 +${wagePctTotal}%`);
+      if (mvPctTotal > 0) bonusPills.push(`시장가치 +${mvPctTotal}%`);
+      if (bonuses.transferChanceBonus > 0) bonusPills.push(`이적률 +${bonuses.transferChanceBonus}%`);
+      if (bonuses.seasonSpBonus > 0) bonusPills.push(`시즌 +${bonuses.seasonSpBonus} SP`);
+      if (recoveryOn) bonusPills.push(`회복 케어 ON (다음 경기 XP +35%)`);
+
+      shopBody.innerHTML = `
+        <div class="sp-banner shop-banner">
           <div>
-            <strong>${win.open ? '🟢' : '🔒'} ${win.label}${contractLocked && win.open ? ' · 계약 보호 중' : ''}</strong>
-            <small>${contractLocked && win.open ? '현 구단 입단 첫 시즌 계약으로 시즌 종료 후 이적 가능합니다.' : win.detail}</small>
+            <strong>보유 자금 ${formatMoneyK(c.cashK)} · 주급 €${c.wageK}K</strong>
+            <small>${bonusPills.length > 0 ? `적용 보너스: ${bonusPills.join(' · ')}` : '주급 · 계약금 · 상금으로 훈련, 축구화, 에이전트, 자산을 구매하세요'}</small>
           </div>
-          <span class="sp-badge">${homeClub.displayName} · €${c.marketValueM}M</span>
+          <span class="sp-badge">${owned.size}/${SHOP_ITEMS.length} 보유</span>
         </div>
-        <div class="offer-grid">
-          ${offers
-            .map((o) => {
-              const canApply = win.open && !o.contractLocked && !o.rejected && o.allMet;
-              const cardCls = o.rejected
-                ? 'offer-card rejected'
-                : o.isOfficialOffer && canApply
-                  ? 'offer-card official'
-                  : canApply
-                    ? 'offer-card'
-                    : 'offer-card locked';
-              const badgeHtml = o.rejected
-                ? `<span class="odds-badge fail">협상 결렬</span>`
-                : o.allMet
-                  ? o.isOfficialOffer
-                    ? `<span class="odds-badge official">공식 오퍼 ${o.acceptChance}%</span>`
-                    : `<span class="odds-badge">성공률 ${o.acceptChance}%</span>`
-                  : `<span class="odds-badge fail">조건 미달</span>`;
-              const btnHtml = !win.open
-                ? `<button type="button" class="btn-transfer-locked" disabled>시장 마감 (${win.roundsUntilOpen}R)</button>`
-                : o.contractLocked
-                  ? `<button type="button" class="btn-transfer-locked" disabled>계약 잠금</button>`
-                  : o.rejected
-                    ? `<button type="button" class="btn-transfer-locked" disabled>거절됨</button>`
-                    : !o.allMet
-                      ? `<button type="button" class="btn-transfer-locked" disabled>조건 미달</button>`
-                      : `<button type="button" class="btn-primary btn-sm" data-transfer="${o.club.id}">${o.isOfficialOffer ? '오퍼 수락' : '협상 신청'}</button>`;
+
+        <div class="shop-section-title">훈련 · 컨디션 (반복 구매)</div>
+        <div class="shop-grid">
+          <div class="shop-card">
+            <div class="shop-card-top">
+              <strong>개인 전담 코치 캠프</strong>
+              <span class="shop-tag">시즌 ${campLeft}/${MAX_COACH_CAMPS_PER_SEASON}</span>
+            </div>
+            <p>즉시 +90 XP 획득 · 레벨업 가속</p>
+            <button type="button" id="btn-shop-camp" class="btn-secondary btn-sm" ${campLeft <= 0 || c.cashK < campCostK ? 'disabled' : ''}>
+              ${campLeft <= 0 ? '시즌 마감' : `구매 (${formatMoneyK(campCostK)})`}
+            </button>
+          </div>
+          <div class="shop-card">
+            <div class="shop-card-top">
+              <strong>추가 훈련 시설 대관</strong>
+              <span class="shop-tag">라운드 ${extraLeft}/${MAX_EXTRA_TRAININGS_PER_ROUND}</span>
+            </div>
+            <p>훈련 가능 횟수 +1회 즉시 충전 (현재 ${c.trainingSessionsLeft ?? 2}회)</p>
+            <button type="button" id="btn-shop-extra-train" class="btn-secondary btn-sm" ${extraLeft <= 0 || c.cashK < extraCostK ? 'disabled' : ''}>
+              ${extraLeft <= 0 ? '라운드 마감' : `대관 (${formatMoneyK(extraCostK)})`}
+            </button>
+          </div>
+          <div class="shop-card ${recoveryOn ? 'owned' : ''}">
+            <div class="shop-card-top">
+              <strong>회복 케어 · 스포츠 마사지</strong>
+              <span class="shop-tag">${recoveryOn ? '적용 중' : '1경기 버프'}</span>
+            </div>
+            <p>다음 경기 XP +35% · 최상 컨디션 고정</p>
+            <button type="button" id="btn-shop-recovery" class="btn-secondary btn-sm" ${recoveryOn || c.cashK < recoveryCostK ? 'disabled' : ''}>
+              ${recoveryOn ? '적용 완료' : `케어 (${formatMoneyK(recoveryCostK)})`}
+            </button>
+          </div>
+          <div class="shop-card">
+            <div class="shop-card-top">
+              <strong>스킬 트레이너 집중 세션</strong>
+              <span class="shop-tag">시즌 ${skillLeft}/${MAX_SKILL_SESSIONS_PER_SEASON}</span>
+            </div>
+            <p>즉시 스탯 포인트 +1 SP 획득</p>
+            <button type="button" id="btn-shop-skill" class="btn-secondary btn-sm" ${skillLeft <= 0 || c.cashK < skillCostK ? 'disabled' : ''}>
+              ${skillLeft <= 0 ? '시즌 마감' : `진행 (${formatMoneyK(skillCostK)})`}
+            </button>
+          </div>
+        </div>
+
+        <div class="shop-section-title">커스텀 축구화 (영구 · 3D 장착)</div>
+        <div class="shop-grid">
+          ${gearItems
+            .map((it) => {
+              const isOwned = owned.has(it.id);
+              const isEquipped = isOwned && s.profile.bootColor === it.bootColor;
               return `
-              <div class="${cardCls}">
-                <div class="offer-top">
-                  <span class="kit-dot" style="background:${o.club.kit.jersey}"></span>
-                  <div>
-                    <strong>${o.club.displayName}</strong>
-                    <small>${o.leagueName} · 구단 OVR ${o.club.ovr}</small>
-                  </div>
-                  <div class="offer-badges">
-                    <span class="offer-role">${o.role}</span>
-                    ${badgeHtml}
-                  </div>
+              <div class="shop-card ${isOwned ? 'owned' : ''}">
+                <div class="shop-card-top">
+                  <strong class="shop-boot-name"><span class="boot-swatch" style="background:${it.bootCss ?? '#ff5a1f'}"></span>${it.name}</strong>
+                  <span class="shop-tag">${isEquipped ? '장착 중' : isOwned ? '보유' : '장비'}</span>
                 </div>
-                <p class="offer-reason">${o.reason}</p>
-                <div class="req-list">
-                  ${o.requirements
-                    .map(
-                      (r) =>
-                        `<span class="req-pill ${r.met ? 'met' : 'miss'}">${r.met ? '✓' : '✕'} ${r.label} ${r.current}/${r.target}</span>`
-                    )
-                    .join('')}
+                <p>${it.summary}</p>
+                <button type="button" class="btn-secondary btn-sm" data-shop-item="${it.id}" ${isEquipped || (!isOwned && c.cashK < it.costK) ? 'disabled' : ''}>
+                  ${isEquipped ? '장착 중' : isOwned ? '장착하기' : `구매 (${formatMoneyK(it.costK)})`}
+                </button>
+              </div>`;
+            })
+            .join('')}
+        </div>
+
+        <div class="shop-section-title">에이전트 · 장기 자산 (영구 패시브)</div>
+        <div class="shop-grid">
+          ${[...agentItems, ...assetItems]
+            .map((it) => {
+              const isOwned = owned.has(it.id);
+              return `
+              <div class="shop-card ${isOwned ? 'owned' : ''}">
+                <div class="shop-card-top">
+                  <strong>${it.name}</strong>
+                  <span class="shop-tag">${isOwned ? '보유' : it.category === 'agent' ? '계약' : '자산'}</span>
                 </div>
-                <div class="offer-foot">
-                  <div class="offer-money">
-                    <span>주급 €${o.wageK}K · 계약금 ${formatMoneyK(o.signingBonusK)}</span>
-                    <small>예상 이적료 €${o.transferFeeM}M</small>
-                  </div>
-                  ${btnHtml}
-                </div>
+                <p>${it.summary}</p>
+                <button type="button" class="btn-secondary btn-sm" data-shop-item="${it.id}" ${isOwned || c.cashK < it.costK ? 'disabled' : ''}>
+                  ${isOwned ? '보유 완료' : `계약 · 구매 (${formatMoneyK(it.costK)})`}
+                </button>
               </div>`;
             })
             .join('')}
         </div>
       `;
 
+      shopBody.querySelector('#btn-shop-camp')?.addEventListener('click', () => {
+        this.callbacks.onBuyCoachCamp();
+      });
+      shopBody.querySelector('#btn-shop-extra-train')?.addEventListener('click', () => {
+        this.callbacks.onBuyExtraTraining();
+      });
+      shopBody.querySelector('#btn-shop-recovery')?.addEventListener('click', () => {
+        this.callbacks.onBuyRecoveryCare();
+      });
+      shopBody.querySelector('#btn-shop-skill')?.addEventListener('click', () => {
+        this.callbacks.onBuySkillSession();
+      });
+      shopBody.querySelectorAll<HTMLButtonElement>('[data-shop-item]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const itemId = btn.dataset.shopItem;
+          if (!itemId) return;
+          if (owned.has(itemId)) {
+            this.callbacks.onEquipBootItem(itemId);
+          } else {
+            this.callbacks.onBuyShopItem(itemId);
+          }
+        });
+      });
+    }
+
+    // 6. TRANSFERS PANEL (3-way choice: Renew/Stay · Incoming Offers · Once-per-season Counter-Offer!)
+    if (this.activeHubTab === 'transfer') {
+      const transferBody = this.root.querySelector('#hub-transfer-body')!;
+      const win = getTransferWindowStatus(c);
+      const incoming = getIncomingOffers(c, ovr);
+      const renewedThisSeason = c.contractRenewedSeason === c.season;
+      const counterUsedThisSeason = c.counterOfferUsedSeason === c.season;
+      const avgR = c.ratingCount > 0 ? c.ratingSum / c.ratingCount : 6.7;
+      const estRaisePct = avgR >= 7.5 || c.seasonGoals >= 8 ? 0.22 : avgR >= 7.0 ? 0.14 : 0.08;
+      const estNewWage = Math.max(c.wageK + 2, Math.round(c.wageK * (1 + estRaisePct)));
+      const estBonus = Math.round(estNewWage * (3.5 + (ovr >= homeClub.ovr ? 1.5 : 0)));
+
+      const coLeagueClubs = getClubsByLeague(this.counterOfferLeague).filter((cl) => cl.id !== c.clubId);
+      if (!coLeagueClubs.some((cl) => cl.id === this.counterOfferClubId)) {
+        this.counterOfferClubId = coLeagueClubs[0]?.id ?? '';
+      }
+      const selectedCoClub = coLeagueClubs.find((cl) => cl.id === this.counterOfferClubId) ?? coLeagueClubs[0];
+      const coChance = selectedCoClub ? calcCounterOfferChance(c, selectedCoClub.id, ovr) : 0;
+
+      const transferDisabled = renewedThisSeason;
+      const counterDisabled = counterUsedThisSeason || renewedThisSeason;
+
+      transferBody.innerHTML = `
+        <div class="window-status ${win.open && !renewedThisSeason ? 'open' : 'closed'}">
+          <div>
+            <strong>${win.open && !renewedThisSeason ? icon('unlock') : icon('lock')}<span>${renewedThisSeason ? `S${c.season} 재계약 완료 — 이적시장 비활성화` : win.label}</span></strong>
+            <small>${renewedThisSeason ? '이번 시즌 현 소속팀에 잔류하기로 확정되어 모든 이적/역오퍼가 잠겼습니다.' : win.detail}</small>
+          </div>
+          <span class="sp-badge">${homeClub.displayName} · €${c.marketValueM}M</span>
+        </div>
+
+        <div class="transfer-actions-top">
+          <div class="transfer-box renew-box">
+            <div class="tb-head">
+              <strong>현 소속팀 잔류 · 재계약</strong>
+              <span class="odds-badge ${renewedThisSeason ? 'fail' : 'official'}">${renewedThisSeason ? '이번 시즌 완료' : '가능'}</span>
+            </div>
+            <p class="tb-sub">
+              ${homeClub.displayName}에 남아 주급 인상 및 잔류 보너스를 받습니다.
+              <small>예상 주급 €${estNewWage}K (+${Math.round(estRaisePct * 100)}%) · 보너스 ${formatMoneyK(estBonus)}</small>
+            </p>
+            <button type="button" id="btn-renew-contract" class="btn-secondary btn-sm" ${renewedThisSeason ? 'disabled' : ''}>
+              ${renewedThisSeason ? `S${c.season} 재계약 완료` : '잔류 · 재계약하기'}
+            </button>
+          </div>
+
+          <div class="transfer-box counter-box">
+            <div class="tb-head">
+              <strong>역오퍼 (원하는 구단에 직접 제안)</strong>
+              <span class="odds-badge ${counterDisabled ? 'fail' : ''}">${renewedThisSeason ? '재계약 마감' : counterUsedThisSeason ? 'S' + c.season + ' 사용 완료' : '시즌당 1회'}</span>
+            </div>
+            <div class="counter-pick-row">
+              <select id="sel-co-league" class="msb-select" aria-label="역오퍼 리그" ${counterDisabled ? 'disabled' : ''}>
+                ${ALL_LEAGUES.map(
+                  (lg) => `<option value="${lg}" ${lg === this.counterOfferLeague ? 'selected' : ''}>${getLeagueDisplayName(lg)}</option>`
+                ).join('')}
+              </select>
+              <select id="sel-co-club" class="msb-select" aria-label="역오퍼 구단" ${counterDisabled ? 'disabled' : ''}>
+                ${coLeagueClubs
+                  .map(
+                    (cl) => `<option value="${cl.id}" ${cl.id === this.counterOfferClubId ? 'selected' : ''}>${cl.displayName} (OVR ${cl.ovr})</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+            <div class="counter-foot">
+              <small>${renewedThisSeason ? '이번 시즌 잔류 확정으로 역오퍼를 보낼 수 없습니다' : `예상 수락 확률: <strong>${coChance}%</strong> (거절 시 이번 시즌 기회 소진)`}</small>
+              <button type="button" id="btn-send-counter" class="btn-primary btn-sm" ${counterDisabled || !selectedCoClub ? 'disabled' : ''}>
+                ${renewedThisSeason ? '이적 마감' : counterUsedThisSeason ? '기회 소진' : '역오퍼 보내기'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="incoming-section">
+          <div class="incoming-head">
+            <strong>도착한 공식 오퍼 (${win.open && !transferDisabled ? incoming.length : 0}건)</strong>
+            <small>${transferDisabled ? '잔류 · 재계약 완료로 다음 시즌까지 이적이 비활성화됩니다' : win.open ? '수락 시 즉시 해당 구단으로 이적합니다 (100% 성사)' : `다음 이적시장(${win.roundsUntilOpen}R 후)에 새 오퍼가 도착합니다`}</small>
+          </div>
+          ${
+            transferDisabled
+              ? `<div class="empty-offer-note">시즌 ${c.season} 현 소속팀과 재계약을 완료하여 이적시장이 비활성화되었습니다. 다음 시즌에 다시 열립니다.</div>`
+              : !win.open
+                ? `<div class="empty-offer-note">이적시장이 닫혀 있어 도착한 오퍼가 없습니다. 시즌당 1회 역오퍼나 현 구단 재계약은 지금도 가능합니다.</div>`
+                : incoming.length === 0
+                  ? `<div class="empty-offer-note">이번 이적시장에 도착한 오퍼가 없습니다.</div>`
+                  : `<div class="offer-grid">
+                    ${incoming
+                      .map(
+                        (o) => `
+                        <div class="offer-card official">
+                          <div class="offer-top">
+                            <span class="kit-dot" style="background:${o.club.kit.jersey}"></span>
+                            <div>
+                              <strong>${o.club.displayName}</strong>
+                              <small>${o.leagueName} · 구단 OVR ${o.club.ovr}</small>
+                            </div>
+                            <div class="offer-badges">
+                              <span class="offer-role">${o.role}</span>
+                              <span class="odds-badge official">공식 오퍼</span>
+                            </div>
+                          </div>
+                          <p class="offer-reason">${o.reason}</p>
+                          <div class="offer-foot">
+                            <div class="offer-money">
+                              <span>주급 €${o.wageK}K · 계약금 ${formatMoneyK(o.signingBonusK)}</span>
+                              <small>예상 이적료 €${o.transferFeeM}M</small>
+                            </div>
+                            <button type="button" class="btn-primary btn-sm" data-transfer="${o.club.id}">오퍼 수락</button>
+                          </div>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>`
+          }
+        </div>
+      `;
+
+      transferBody.querySelector('#btn-renew-contract')?.addEventListener('click', () => {
+        this.callbacks.onRenewContract();
+      });
+      transferBody.querySelector('#sel-co-league')?.addEventListener('change', (e) => {
+        this.counterOfferLeague = (e.target as HTMLSelectElement).value;
+        this.counterOfferClubId = '';
+        this.lastHubKey = '';
+        if (this.latestSnapshot) this.renderHubPanels(this.latestSnapshot);
+      });
+      transferBody.querySelector('#sel-co-club')?.addEventListener('change', (e) => {
+        this.counterOfferClubId = (e.target as HTMLSelectElement).value;
+        this.lastHubKey = '';
+        if (this.latestSnapshot) this.renderHubPanels(this.latestSnapshot);
+      });
+      transferBody.querySelector('#btn-send-counter')?.addEventListener('click', () => {
+        if (selectedCoClub) {
+          this.callbacks.onCounterOffer(selectedCoClub.id);
+        }
+      });
       transferBody.querySelectorAll<HTMLButtonElement>('[data-transfer]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.callbacks.onAcceptTransfer(btn.dataset.transfer!);
@@ -1373,6 +2720,39 @@ export class GameHud {
 
   update(s: HudSnapshot): void {
     this.latestSnapshot = s;
+
+    // 3D Cinematic Cutscene Overlay (hides normal HUD/menu completely so full 3D stadium shines!)
+    const cs = s.cutscene;
+    if (cs && cs.active) {
+      this.cutsceneOverlay.classList.remove('hidden');
+      this.menuOverlay.classList.add('hidden');
+      this.playHud.classList.add('hidden');
+      this.pauseOverlay.classList.add('hidden');
+      this.goalOverlay.classList.add('hidden');
+      this.completeOverlay.classList.add('hidden');
+      this.seasonOverlay.classList.add('hidden');
+
+      (this.cutsceneOverlay.querySelector('#cs-badge') as HTMLElement).textContent = cs.badge;
+      const kicker = this.cutsceneOverlay.querySelector('#cs-kicker') as HTMLElement;
+      kicker.textContent = cs.kicker;
+      kicker.style.color = cs.accentCss;
+      (this.cutsceneOverlay.querySelector('#cs-title') as HTMLElement).textContent = cs.title;
+      (this.cutsceneOverlay.querySelector('#cs-sub') as HTMLElement).textContent = cs.subtitle;
+      (this.cutsceneOverlay.querySelector('#cs-accent-bar') as HTMLElement).style.background = cs.accentCss;
+      (this.cutsceneOverlay.querySelector('#cs-club-dot') as HTMLElement).style.background = cs.clubColorCss;
+      const fill = this.cutsceneOverlay.querySelector('#cs-progress-fill') as HTMLElement;
+      fill.style.width = `${Math.round(cs.progress * 100)}%`;
+      fill.style.background = cs.accentCss;
+      const qEl = this.cutsceneOverlay.querySelector('#cs-queue') as HTMLElement;
+      qEl.classList.toggle('hidden', cs.queueTotal <= 1);
+      qEl.textContent = `${cs.queueIndex} / ${cs.queueTotal}`;
+      return;
+    } else if (!this.cutsceneOverlay.classList.contains('hidden')) {
+      this.cutsceneOverlay.classList.add('hidden');
+      this.lastPhase = null;
+      this.lastHubKey = '';
+    }
+
     // Phase visibility transitions
     if (s.phase !== this.lastPhase) {
       this.lastPhase = s.phase;
@@ -1381,6 +2761,26 @@ export class GameHud {
       this.pauseOverlay.classList.toggle('hidden', s.phase !== 'paused');
       this.goalOverlay.classList.toggle('hidden', s.phase !== 'goal');
       this.completeOverlay.classList.toggle('hidden', s.phase !== 'complete');
+
+      // Clear active touch pointers & close stray modals when entering gameplay
+      if (s.phase === 'playing') {
+        this.joystickPointerId = null;
+        this.shootPointerId = null;
+        this.shootLoftSwipe = false;
+        this.skillPointerId = null;
+        this.skillSwipeDir = null;
+        this.loftPointerId = null;
+        this.sprintPointerId = null;
+        this.sprintHeld = false;
+        this.joystickAutoSprint = false;
+        this.callbacks.onVirtualSprint(false);
+        const sprintEl = this.root.querySelector('#touch-sprint');
+        if (sprintEl) sprintEl.classList.remove('pressed', 'toggled');
+        this.saveOverlay.classList.add('hidden');
+        this.profileOverlay.classList.add('hidden');
+        this.squadOverlay.classList.add('hidden');
+        this.devOverlay.classList.add('hidden');
+      }
 
       if (s.phase === 'goal' && s.lastGoal) {
         this.renderGoalBanner(s);
@@ -1402,79 +2802,350 @@ export class GameHud {
       this.openProfileModal();
     }
 
-    // Menu career stats + club + profile summary
+    // Menu career stats + club + profile summary (only rewrite DOM when changed!)
     const homeClub = getClubById(s.profile.clubId);
     const ovr = calcOvr(s.stats);
     const xpPct = Math.round((s.stats.xp / Math.max(1, s.stats.xpToNext)) * 100);
-    this.menuStatsEl.innerHTML = `
-      <div class="badge-top"><strong><span class="kit-dot sm" style="background:${homeClub.kit.jersey}"></span> ${homeClub.displayName} · ${s.profile.name} #${s.profile.number}</strong><span>OVR ${ovr}</span></div>
-      <div class="xp-bar"><div class="xp-fill" style="width:${xpPct}%"></div></div>
-      <div class="badge-sub">${s.profile.position} · LV ${s.stats.level} · SP ${s.career.sp} · €${s.career.marketValueM}M · 통산 ${s.stats.totalGoals}골</div>
-    `;
-    this.syncOpponentDropdowns(s.profile);
-
     if (s.phase === 'menu') {
+      const menuHtml = `
+      <div class="badge-top"><strong><span class="kit-dot sm" style="background:${homeClub.kit.jersey}"></span> ${this.escapeHtml(homeClub.displayName)} · ${this.escapeHtml(s.profile.name)} #${s.profile.number}</strong><span>OVR ${ovr}</span></div>
+      <div class="xp-bar"><div class="xp-fill" style="width:${xpPct}%"></div></div>
+      <div class="badge-sub">${s.profile.position} · ${s.career.age ?? 18}세 · LV ${s.stats.level} · SP ${s.career.sp} · €${s.career.marketValueM}M · 통산 ${s.stats.totalGoals}골</div>
+    `;
+      if (menuHtml !== this.lastMenuStatsHtml) {
+        this.lastMenuStatsHtml = menuHtml;
+        this.menuStatsEl.innerHTML = menuHtml;
+      }
+      this.syncOpponentDropdowns(s.profile);
       this.renderHubPanels(s);
       return;
     }
 
+    // Keep pause sensitivity slider & sky preset chips in sync
+    const sensText = `${s.mouseSensitivity.toFixed(1)}x`;
+    if (this.pauseSensVal.textContent !== sensText) {
+      this.pauseSensVal.textContent = sensText;
+      this.pauseSensSlider.value = String(s.mouseSensitivity);
+    }
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-sky-chips [data-sky], #dev-sky-chips [data-sky]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sky === s.skyPreset);
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-weather-chips [data-weather], #dev-weather-chips [data-weather]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.weather === s.weatherPreset);
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('#pause-skill-chips [data-quick-skill]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.quickSkill === this.selectedQuickSkillId);
+    });
+
+    // Show non-blocking pointer-lock guide only on desktop gameplay when not locked
+    const isCoarseTouch =
+      window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+    this.pointerLockPill.classList.toggle(
+      'hidden',
+      !(s.phase === 'playing' && !s.pointerLocked && !isCoarseTouch && !this.showTouchControls)
+    );
+
     // Scoreboard & match/training-specific button visibility (NO ball recall in 11:11 Match!)
     const callPassBtn = this.root.querySelector('#btn-call-pass') as HTMLElement;
+    const triggerRunBtn = this.root.querySelector('#btn-trigger-run') as HTMLElement;
     const recallBtn = this.root.querySelector('#btn-recall') as HTMLElement;
     const touchRecallBtn = this.root.querySelector('#touch-recall') as HTMLElement;
     const touchCallPassBtn = this.root.querySelector('#touch-call-pass') as HTMLElement;
+    const touchTriggerRunBtn = this.root.querySelector('#touch-trigger-run') as HTMLElement;
     const hintStrip = this.root.querySelector('#hint-strip') as HTMLElement;
     const ms = s.matchState;
+    this.playHud.classList.toggle('is-match', Boolean(ms));
 
     callPassBtn.classList.toggle('hidden', !ms);
+    triggerRunBtn.classList.toggle('hidden', !ms);
     touchCallPassBtn.classList.toggle('hidden', !ms);
+    touchTriggerRunBtn.classList.toggle('hidden', !ms);
     recallBtn.classList.toggle('hidden', Boolean(ms));
     touchRecallBtn.classList.toggle('hidden', Boolean(ms));
 
     const kickers = this.root.querySelectorAll('.scoreboard .sb-kicker');
     if (ms) {
-      if (kickers[0]) kickers[0].textContent = 'K LEAGUE / MATCH';
-      if (kickers[1]) kickers[1].textContent = 'CLOCK';
-      if (kickers[2]) kickers[2].textContent = 'CLUB';
-      if (kickers[3]) kickers[3].textContent = 'POS';
-      this.hudDrillName.innerHTML = `<span class="kit-dot sm" style="background:${ms.homeColor}"></span> ${ms.homeShort} ${ms.homeScore} : ${ms.awayScore} ${ms.awayShort} <span class="kit-dot sm" style="background:${ms.awayColor}"></span>`;
-      this.hudTimer.textContent = formatTime(ms.timeRemainingSec);
-      this.hudCones.textContent = ms.homeShort;
+      const roleTag = ms.squadRole === 'bench' ? '후보' : ms.squadRole === 'rotation' ? '로테' : '선발';
+      if (kickers[0]) kickers[0].textContent = `경기 · ${roleTag}`;
+      if (kickers[1]) kickers[1].textContent = '시간';
+      if (kickers[2]) kickers[2].textContent = '구단';
+      if (kickers[3]) kickers[3].textContent = '포지션';
+      const drillHtml = `<span class="kit-dot sm" style="background:${ms.homeColor}"></span> ${this.escapeHtml(ms.homeShort)} ${ms.homeScore} : ${ms.awayScore} ${this.escapeHtml(ms.awayShort)} <span class="kit-dot sm" style="background:${ms.awayColor}"></span>`;
+      if (drillHtml !== this.lastDrillNameHtml) {
+        this.lastDrillNameHtml = drillHtml;
+        this.hudDrillName.innerHTML = drillHtml;
+      }
+      this.hudTimer.textContent = ms.clockDisplay;
+      this.hudCones.textContent = ms.playStyle === 'highlights' ? `${ms.highlightIndex + 1}/${ms.highlightTotal}` : ms.homeShort;
       this.hudGoals.textContent = `#${s.profile.number} ${s.profile.position}`;
-      hintStrip.textContent = "WASD 이동 · 화살표/드래그 시점 · Space 바닥패스/슛 · C/X 공중패스 · Q/E·A/D 감아차기 · F 패스 요청 · , . / ; ' K L 개인기";
+      hintStrip.textContent = "WASD 이동 · Shift 질주 · G/B 등지기 · 마우스(좌클릭 패스/슛 · 우클릭 공중패스) · Q/E 감아차기 · V 태클 · F 패스요청 · Z 치달 · X 헛다리 · 1-5 개인기";
     } else {
-      if (kickers[0]) kickers[0].textContent = 'TRAINING';
-      if (kickers[1]) kickers[1].textContent = 'TIME';
-      if (kickers[2]) kickers[2].textContent = s.drill.mode === 'pass' ? 'PASS' : 'CONES';
-      if (kickers[3]) kickers[3].textContent = 'GOALS';
+      if (kickers[0]) kickers[0].textContent = '훈련';
+      if (kickers[1]) kickers[1].textContent = s.timeLimitSec > 0 ? '남은 시간' : '시간';
+      if (kickers[2]) kickers[2].textContent = s.drill.mode === 'pass' ? '패스' : s.attemptsLeft >= 0 ? '기회' : '콘';
+      if (kickers[3]) kickers[3].textContent = '득점';
       this.hudDrillName.textContent = s.drill.shortName;
-      this.hudTimer.textContent = formatTime(s.elapsedSec);
+      if (s.timeLimitSec > 0) {
+        const rem = Math.max(0, s.timeLimitSec - s.elapsedSec);
+        this.hudTimer.textContent = formatTime(rem);
+        this.hudTimer.classList.toggle('danger', rem <= 10);
+      } else {
+        this.hudTimer.textContent = formatTime(s.elapsedSec);
+        this.hudTimer.classList.remove('danger');
+      }
       const isPassMode = s.drill.mode === 'pass';
       this.hudCones.textContent = isPassMode
         ? `${s.goalsInSet}/${s.targetGoals}`
-        : s.totalCones > 0
-          ? `${s.conesPassed}/${s.totalCones}`
+        : s.attemptsLeft >= 0
+          ? `${s.attemptsLeft}/${s.maxAttempts}`
           : `${s.conesKnocked} 충돌`;
       this.hudGoals.textContent = s.targetGoals > 0 ? `${s.goalsInSet}/${s.targetGoals}` : `${s.goalsInSet}`;
-      hintStrip.textContent = "WASD 이동 · 화살표/드래그 시점 · Space 바닥패스/슛 · C/X 공중패스 · Q/E·A/D 감아차기 · , . / ; ' K L 개인기 · R 공 가져오기";
+      hintStrip.textContent = "WASD 이동 · Shift 질주 · 마우스 시점(좌클릭 패스/슛 · 우클릭 홀드 공중패스) · Q/E 감아차기 · V 태클 · Z 치달 · X 헛다리 · 1-5 개인기 · R 공";
     }
     this.hudOvr.textContent = `${homeClub.displayName} · ${s.profile.name} · OVR ${ovr}`;
+
+    // Live match rating gauge, instant flash bump, & stacked event feed!
+    if (ms) {
+      const r = ms.liveRating;
+      const tier = r >= 7.5 ? 'great' : r >= 6.5 ? 'good' : r >= 5.5 ? 'mid' : 'bad';
+      const pct = Math.max(4, Math.min(100, ((r - 3.0) / 7.0) * 100));
+      this.hudRatingNum.textContent = r.toFixed(1);
+      this.hudRatingFill.style.width = `${pct}%`;
+
+      // Flash/bounce badge immediately whenever the score number changes!
+      let bumpCls = '';
+      if (this.lastRenderedRating !== null && Math.abs(r - this.lastRenderedRating) > 0.001) {
+        bumpCls = r > this.lastRenderedRating ? 'bump-pos' : 'bump-neg';
+        if (this.ratingBumpTimer !== null) window.clearTimeout(this.ratingBumpTimer);
+        this.ratingBumpTimer = window.setTimeout(() => {
+          this.hudRating.classList.remove('bump-pos', 'bump-neg');
+        }, 520);
+      }
+      this.lastRenderedRating = r;
+      const keepBump =
+        bumpCls ||
+        (this.hudRating.classList.contains('bump-pos')
+          ? 'bump-pos'
+          : this.hudRating.classList.contains('bump-neg')
+            ? 'bump-neg'
+            : '');
+      this.hudRating.className = `mini-stat-pill rating-pill ${tier}${keepBump ? ` ${keepBump}` : ''}`;
+
+      if (ms.redCard) {
+        const cardsHtml = '<span class="booking-card red"></span><span>퇴장</span>';
+        if (cardsHtml !== this.lastCardsHtml) {
+          this.lastCardsHtml = cardsHtml;
+          this.hudCards.innerHTML = cardsHtml;
+        }
+        this.hudCards.className = 'mini-stat-pill cards-pill red';
+      } else if (ms.yellowCards > 0) {
+        const cardsHtml = `<span class="booking-card yellow"></span><span>${ms.yellowCards}</span>`;
+        if (cardsHtml !== this.lastCardsHtml) {
+          this.lastCardsHtml = cardsHtml;
+          this.hudCards.innerHTML = cardsHtml;
+        }
+        this.hudCards.className = 'mini-stat-pill cards-pill yellow';
+      } else {
+        this.hudCards.className = 'mini-stat-pill cards-pill hidden';
+      }
+
+      // Format rating deltas cleanly without float modulo glitches (-0.30 -> -0.3)
+      const fmtDelta = (d: number) => {
+        const sign = d >= 0 ? '+' : '';
+        const isTenth = Math.abs(Math.round(d * 100) % 10) === 0;
+        return `${sign}${d.toFixed(isTenth ? 1 : 2)}`;
+      };
+
+      const now = performance.now();
+      const events = ms.ratingEvents?.length ? ms.ratingEvents : ms.ratingEvent ? [ms.ratingEvent] : [];
+      for (const ev of events) {
+        if (ev.id > this.lastRatingEventId) {
+          this.lastRatingEventId = ev.id;
+          this.ratingFeedItems.unshift({
+            id: ev.id,
+            delta: ev.delta,
+            label: ev.label,
+            expiresAt: now + 3800,
+          });
+          if (this.ratingFeedItems.length > 4) this.ratingFeedItems.length = 4;
+
+          // Center-upper peripheral flash badge so you notice it while dribbling!
+          this.ratingDeltaPop.textContent = `${fmtDelta(ev.delta)} ${ev.label} → ${r.toFixed(1)}`;
+          this.ratingDeltaPop.className = `rating-delta-pop ${ev.delta >= 0 ? 'pos' : 'neg'}`;
+          // Restart pop animation cleanly
+          void this.ratingDeltaPop.offsetWidth;
+          this.ratingDeltaPop.classList.add('animate');
+          if (this.ratingDeltaTimer !== null) window.clearTimeout(this.ratingDeltaTimer);
+          this.ratingDeltaTimer = window.setTimeout(() => {
+            this.ratingDeltaPop.classList.add('hidden');
+          }, 1900);
+        }
+      }
+
+      // Render active stacked live feed below scoreboard
+      this.ratingFeedItems = this.ratingFeedItems.filter((it) => it.expiresAt > now);
+      if (this.ratingFeedItems.length > 0) {
+        this.ratingFeedEl.classList.remove('hidden');
+        const feedHtml = this.ratingFeedItems
+          .map(
+            (it) =>
+              `<div class="rf-item ${it.delta >= 0 ? 'pos' : 'neg'}"><strong>${fmtDelta(it.delta)}</strong><span>${this.escapeHtml(it.label)}</span></div>`
+          )
+          .join('');
+        if (feedHtml !== this.lastRatingFeedHtml) {
+          this.lastRatingFeedHtml = feedHtml;
+          this.ratingFeedEl.innerHTML = feedHtml;
+        }
+      } else {
+        this.ratingFeedEl.classList.add('hidden');
+      }
+    } else {
+      this.lastRenderedRating = null;
+      this.ratingFeedItems = [];
+      this.hudRating.className = 'mini-stat-pill rating-pill hidden';
+      this.hudCards.className = 'mini-stat-pill cards-pill hidden';
+      this.ratingDeltaPop.classList.add('hidden');
+      this.ratingFeedEl.classList.add('hidden');
+    }
 
     // Live possession pill during 11:11 Match (shows REAL ball-carrier name & OVR!)
     if (ms) {
       const carrierTag = ms.carrierName
         ? ` · ${ms.carrierName}${ms.carrierOvr ? ` ${ms.carrierOvr}` : ''}`
         : '';
+      const dotClass =
+        ms.possession === 'user'
+          ? 'open'
+          : ms.possession === 'away'
+            ? 'bad'
+            : ms.possession === 'home'
+              ? 'warn'
+              : '';
       const labelMap = {
-        user: `● 내 볼 (${s.profile.name})`,
-        home: `● ${ms.homeShort}${carrierTag}`,
-        away: `● ${ms.awayShort}${carrierTag}`,
-        loose: '● 경합',
+        user: `내 볼 (${s.profile.name})`,
+        home: `${ms.homeShort}${carrierTag}`,
+        away: `${ms.awayShort}${carrierTag}`,
+        loose: '경합',
       } as const;
-      this.hudPoss.textContent = labelMap[ms.possession];
+      const possHtml = `<span class="status-dot ${dotClass}"></span><span>${this.escapeHtml(labelMap[ms.possession])}</span>`;
+      if (possHtml !== this.lastPossHtml) {
+        this.lastPossHtml = possHtml;
+        this.hudPoss.innerHTML = possHtml;
+      }
       this.hudPoss.className = `mini-stat-pill poss-pill ${ms.possession}`;
     } else {
       this.hudPoss.className = 'mini-stat-pill poss-pill hidden';
+    }
+
+    // Highlight Mode 3-2-1 situational briefing overlay
+    const hl = ms && !ms.halftime && ms.postGoalStage === 'none' ? ms.highlightIntro : null;
+    if (hl) {
+      this.hlIntroEl.classList.remove('hidden');
+      this.hlIntroMinEl.textContent = `${hl.minute}' · CHANCE ${(ms?.highlightIndex ?? 0) + 1}/${ms?.highlightTotal ?? 5}`;
+      this.hlIntroTitleEl.textContent = hl.title;
+      this.hlIntroSubEl.textContent = hl.sub;
+      const cStr = String(hl.countdown);
+      if (this.hlIntroCountEl.textContent !== cStr) {
+        this.hlIntroCountEl.textContent = cStr;
+        this.hlIntroCountEl.classList.remove('pulse');
+        void this.hlIntroCountEl.offsetWidth;
+        this.hlIntroCountEl.classList.add('pulse');
+      }
+    } else {
+      this.hlIntroEl.classList.add('hidden');
+    }
+
+    // Halftime overlay
+    if (ms && ms.halftime) {
+      this.halftimeHud.classList.remove('hidden');
+      this.halftimeScore.textContent = `${ms.homeShort} ${ms.homeScore} : ${ms.awayScore} ${ms.awayShort}`;
+    } else {
+      this.halftimeHud.classList.add('hidden');
+    }
+
+    // Subtle textless clutch focus vignette
+    const clutchAmt = ms && !ms.halftime && ms.postGoalStage === 'none' ? ms.clutchIntensity : 0;
+    this.clutchVignetteEl.style.opacity = clutchAmt > 0.05 ? String(Math.min(0.85, clutchAmt * 0.78)) : '0';
+
+    // Diegetic shrinking volley timing ring (pure visual circle, zero sentences!)
+    const vr = ms && !ms.halftime && ms.postGoalStage === 'none' ? ms.volleyRing : null;
+    if (vr && (vr.active || vr.result !== 'none')) {
+      this.volleyRingEl.classList.remove('hidden');
+      this.volleyRingEl.style.left = `${(vr.screenX * 100).toFixed(1)}%`;
+      this.volleyRingEl.style.top = `${(vr.screenY * 100).toFixed(1)}%`;
+      const inSweet = vr.progress >= vr.sweetStart && vr.progress <= vr.sweetEnd;
+      this.volleyRingEl.classList.toggle('in-sweet', vr.active && inSweet);
+      this.volleyRingEl.classList.toggle('res-perfect', vr.result === 'perfect');
+      this.volleyRingEl.classList.toggle('res-good', vr.result === 'good');
+      this.volleyRingEl.classList.toggle('res-miss', vr.result === 'miss');
+      const sweetMid = (vr.sweetStart + vr.sweetEnd) * 0.5;
+      const scale = Math.max(0.68, Math.min(2.25, 1.0 + (sweetMid - vr.progress) * 1.45));
+      this.volleyOuterEl.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+    } else {
+      this.volleyRingEl.classList.add('hidden');
+    }
+
+    // Post-goal Celebration & Slow-Mo TV Replay overlays
+    if (ms && ms.postGoalStage === 'celebration') {
+      this.celebHud.classList.remove('hidden');
+      this.replayHud.classList.add('hidden');
+      this.celebTitle.textContent = ms.lastGoalByUser ? `${s.profile.name} 득점` : `${ms.homeShort} 득점`;
+      this.celebMeta.textContent = `${ms.homeScore} : ${ms.awayScore} · ${ms.lastGoalSpeedKmh} km/h · ${ms.lastGoalDistM.toFixed(1)}m · ${ms.postGoalTimer.toFixed(1)}s`;
+      this.celebHud.querySelectorAll<HTMLButtonElement>('.celeb-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.celeb === ms.celebrationMove);
+      });
+    } else if (ms && ms.postGoalStage === 'replay') {
+      this.celebHud.classList.add('hidden');
+      this.replayHud.classList.remove('hidden');
+      this.replayGoalTag.textContent = ms.lastGoalByHome
+        ? `${ms.lastGoalByUser ? s.profile.name : ms.homeName} 득점 · ${ms.lastGoalSpeedKmh} km/h`
+        : `${ms.awayName} 득점 · ${ms.lastGoalSpeedKmh} km/h`;
+    } else {
+      this.celebHud.classList.add('hidden');
+      this.replayHud.classList.add('hidden');
+    }
+
+    // Ball possession tunnel-vision vignette (realistic narrowed vision while holding the ball!)
+    const inActivePlay = s.phase === 'playing' && (!ms || ms.postGoalStage === 'none');
+    const userHasBallNow = inActivePlay && (ms ? ms.possession === 'user' : s.hasBall);
+    const underPressureNow = userHasBallNow && Boolean(ms && ms.threatDist < 3.0);
+    this.possessionVignette.classList.toggle('active', userHasBallNow);
+    this.possessionVignette.classList.toggle('pressure', underPressureNow);
+    this.possessionVignette.classList.toggle('charging', userHasBallNow && s.isCharging);
+    this.possFocusBadge.classList.toggle('hidden', !userHasBallNow);
+    this.possFocusBadge.classList.toggle('pressure', underPressureNow);
+
+    // Sync FC Mobile attack / defense / charge context states on touch layer
+    const isDefending = Boolean(ms && ms.possession === 'away');
+    const isTeammatePoss = Boolean(ms && ms.possession === 'home');
+    this.touchLayer.classList.toggle('mode-match', Boolean(ms));
+    this.touchLayer.classList.toggle('mode-attack', userHasBallNow);
+    this.touchLayer.classList.toggle('mode-defense', isDefending);
+    this.touchLayer.classList.toggle('mode-teammate', isTeammatePoss);
+    this.touchLayer.classList.toggle('is-charging', s.isCharging);
+    this.touchLayer.classList.toggle('charge-loft', s.isCharging && s.chargeMode === 'loft');
+    this.touchLayer.classList.toggle('tackle-cooling', s.tackleCooldownRatio > 0.05);
+    if (this.touchShootRing) {
+      const circ = 289.03; // 2 * Math.PI * 46
+      const ratio = s.isCharging && s.chargeMode !== 'loft' ? Math.max(0, Math.min(1, s.chargeRatio)) : 0;
+      this.touchShootRing.style.strokeDashoffset = String(circ * (1 - ratio));
+      this.touchShootRing.classList.toggle('sweet', ratio >= 0.6 && ratio <= 0.9);
+      this.touchShootRing.classList.toggle('max', ratio > 0.9);
+    }
+    if (!this.isSwipingShoot && this.touchShootMain && this.touchShootSub) {
+      if (isDefending) {
+        this.touchShootMain.textContent = '태클';
+        this.touchShootSub.textContent = '수비';
+      } else if (isTeammatePoss) {
+        this.touchShootMain.textContent = '패스 요청';
+        this.touchShootSub.textContent = '▼ 침투';
+      } else if (userHasBallNow) {
+        this.touchShootMain.textContent = '슛 / 패스';
+        this.touchShootSub.textContent = '▲ 공중 · ◀ 감차 ▶';
+      } else {
+        this.touchShootMain.textContent = '슛 / 패스';
+        this.touchShootSub.textContent = '▲ 공중 · ◀ 감차 ▶';
+      }
     }
 
     // Brief crimson edge flash when losing the ball / getting tackled
@@ -1486,31 +3157,47 @@ export class GameHud {
     this.crosshair.classList.toggle('threat', dangerClose && !s.isCharging);
     this.crosshair.classList.toggle('charging', s.isCharging);
 
-    // Shot charge meter (shows Q/E curve cue!)
+    // Tackle button cooldown state
+    const tackleBtn = this.root.querySelector('#btn-tackle') as HTMLButtonElement | null;
+    if (tackleBtn) {
+      tackleBtn.classList.toggle('cooling', s.tackleCooldownRatio > 0.05);
+      tackleBtn.textContent = s.tackleCooldownRatio > 0.05 ? '태클..' : '태클 V';
+    }
+
+    // Shot / Loft Pass charge meter (shows Q/E curve cue + distinct cyan LOFT mode!)
     this.chargeWrap.classList.toggle('hidden', !s.isCharging);
     if (s.isCharging) {
       const pct = Math.round(s.chargeRatio * 100);
+      const isLoft = s.chargeMode === 'loft';
       this.chargeFill.style.width = `${pct}%`;
-      this.chargeFill.classList.toggle('sweet', pct >= 60 && pct <= 90);
+      this.chargeFill.classList.toggle('loft', isLoft);
+      this.chargeFill.classList.toggle('sweet', !isLoft && pct >= 60 && pct <= 90);
       this.chargeFill.classList.toggle('max', pct > 90);
       const curveTag =
         s.curveInput < 0 ? ' · ◀ 감차' : s.curveInput > 0 ? ' · 감차 ▶' : '';
-      this.chargeLabel.textContent =
-        (pct < 15 ? 'PASS' : pct > 90 ? 'FULL POWER' : `SHOT ${pct}%`) + curveTag;
+      this.chargeLabel.textContent = isLoft
+        ? (pct > 65 ? `CROSS ${pct}%` : `LOFT PASS ${pct}%`) + curveTag
+        : (pct < 15 ? 'PASS' : pct > 90 ? 'FULL POWER' : `SHOT ${pct}%`) + curveTag;
     }
 
-    // Stamina sliver (glows amber during active 치달 speed boost!)
-    this.staminaWrap.classList.toggle('visible', s.stamina < 0.99 || s.isSprinting || s.speedBoostRatio > 0);
-    this.staminaFill.classList.toggle('boost', s.speedBoostRatio > 0);
+    // Stamina sliver (glows amber on 치달 boost, flashes red when EXHAUSTED!)
+    this.staminaWrap.classList.toggle(
+      'visible',
+      Boolean(ms) || s.stamina < 0.99 || s.isSprinting || s.isExhausted || s.speedBoostRatio > 0
+    );
+    this.staminaFill.classList.toggle('boost', s.speedBoostRatio > 0 && !s.isExhausted);
+    this.staminaFill.classList.toggle('exhausted', s.isExhausted);
+    this.staminaFill.classList.toggle('low', !s.isExhausted && s.stamina < 0.3);
     this.staminaFill.style.width =
-      s.speedBoostRatio > 0
+      s.speedBoostRatio > 0 && !s.isExhausted
         ? `${Math.round(s.speedBoostRatio * 100)}%`
         : `${Math.round(s.stamina * 100)}%`;
 
-    // Skill bar active & cooldown state
+    // Skill bar active & cooldown state (listeners are bound once in renderShell!)
     this.root.querySelectorAll<HTMLButtonElement>('.skill-chip').forEach((btn) => {
       const id = btn.dataset.skillId;
       btn.classList.toggle('active', s.activeSkillId === id || (id === 'knock_on' && s.speedBoostRatio > 0));
+      btn.classList.toggle('quick-selected', id === this.selectedQuickSkillId && s.activeSkillId !== id);
       btn.classList.toggle('cooling', s.activeSkillId === null && s.skillCooldownRatio > 0.05 && !(id === 'knock_on' && s.speedBoostRatio > 0));
     });
 
@@ -1551,8 +3238,8 @@ export class GameHud {
     const h = this.radarCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Pitch card background
-    ctx.fillStyle = 'rgba(18, 46, 26, 0.86)';
+    // Pitch card background (more translucent frosted pitch on mobile FC Mobile layout)
+    ctx.fillStyle = this.showTouchControls ? 'rgba(10, 34, 22, 0.56)' : 'rgba(18, 46, 26, 0.86)';
     ctx.fillRect(0, 0, w, h);
 
     const pad = 10;
@@ -1727,21 +3414,21 @@ export class GameHud {
     const g = s.lastGoal!;
     const el = this.goalOverlay.querySelector('#goal-banner-body')!;
     const targetTag = g.targetHit
-      ? `<span class="goal-chip chip-gold">타깃 명중! ${g.targetHit.label} (+${g.targetHit.bonusXp} XP)</span>`
+      ? `<span class="goal-chip chip-gold">타깃 명중 ${g.targetHit.label} (+${g.targetHit.bonusXp} XP)</span>`
       : '';
     const curveTag = g.isCurved
-      ? `<span class="goal-chip chip-gold">감아차기 원더골! (+20 XP)</span>`
+      ? `<span class="goal-chip chip-gold">감아차기 (+20 XP)</span>`
       : '';
     const cleanTag = g.isCleanRun && g.totalCones > 0
-      ? `<span class="goal-chip chip-green">클린 슬라럼 보너스!</span>`
+      ? `<span class="goal-chip chip-green">클린 슬라럼 보너스</span>`
       : '';
     const lvlTag = s.leveledUp
-      ? `<span class="goal-chip chip-level">LEVEL UP! LV ${s.stats.level}</span>`
+      ? `<span class="goal-chip chip-level">레벨 상승 LV ${s.stats.level}</span>`
       : '';
 
     el.innerHTML = `
       <div class="goal-kicker">${s.drill.name} · ${s.goalsInSet}${s.targetGoals > 0 ? '/' + s.targetGoals : ''}골</div>
-      <div class="goal-title">GOAL!</div>
+      <div class="goal-title">GOAL</div>
       <div class="goal-tags">${curveTag}${targetTag}${cleanTag}${lvlTag}</div>
       <div class="goal-stats">
         <div><span>슈팅 속도</span><strong>${g.shotSpeedKmh} <small>km/h</small></strong></div>
@@ -1771,22 +3458,34 @@ export class GameHud {
     `;
 
     const ms = s.lastMatchSummary;
+    const failedReason = s.drillFailedReason;
     const kicker = ms
       ? ms.isLeague
-        ? `FULL TIME · ${ms.leagueName ?? getLeagueDisplayName(s.career.league)}`
-        : 'FULL TIME · FRIENDLY MATCH'
-      : 'TRAINING COMPLETE';
+        ? `경기 종료 · ${ms.leagueName ?? getLeagueDisplayName(s.career.league)}`
+        : '경기 종료 · 친선전'
+      : failedReason
+        ? '훈련 실패'
+        : '훈련 완료';
     const title = ms
       ? `${ms.homeName} ${ms.homeScore} : ${ms.awayScore} ${ms.awayName}`
-      : `${s.drill.name} 완료!`;
+      : failedReason === 'timeout'
+        ? `${s.drill.name} — 시간 초과`
+        : failedReason === 'attempts'
+          ? `${s.drill.name} — 기회 소진`
+          : `${s.drill.name} 완료`;
     const wageText = ms?.wagePaidK ? ` · 급여 +€${ms.wagePaidK}K` : '';
+    const matchPerf = s.matchState
+      ? ` · 어시 ${s.matchState.userAssists} · 패스 ${s.matchState.userPassesCompleted} · 턴오버 ${s.matchState.userTurnovers}${s.matchState.yellowCards > 0 ? ` · 경고 ${s.matchState.yellowCards}` : ''}${s.matchState.redCard ? ' · 퇴장' : ''}`
+      : '';
     const subText = ms
       ? ms.wonTitle
-        ? `🏆 ${ms.leagueName ?? getLeagueDisplayName(s.career.league)} 우승!! 내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText}`
-        : `내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText} · ${ms.isLeague ? `현재 ${ms.rank}위` : '친선전 완료'}`
-      : s.drill.mode === 'pass'
-        ? `정확 패스 ${s.goalsInSet}/${s.targetGoals} 완료 · 기록 ${formatTime(g.elapsedSec)}`
-        : `마지막 골 ${g.shotSpeedKmh} km/h · 최고 기록 ${best ? formatTime(best) : '-'}`;
+        ? `${ms.leagueName ?? getLeagueDisplayName(s.career.league)} 우승 · 내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText}${matchPerf}`
+        : `내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText} · ${ms.isLeague ? `현재 ${ms.rank}위` : '친선전 완료'}${matchPerf}`
+      : failedReason
+        ? `목표 달성 실패 (${s.goalsInSet}/${s.targetGoals}) · 부분 보상 +${g.xpEarned} XP`
+        : s.drill.mode === 'pass'
+          ? `정확 패스 ${s.goalsInSet}/${s.targetGoals} 완료 · 기록 ${formatTime(g.elapsedSec)}`
+          : `마지막 골 ${g.shotSpeedKmh} km/h · 최고 기록 ${best ? formatTime(best) : '-'}`;
 
     el.innerHTML = `
       <div class="goal-kicker">${kicker}</div>

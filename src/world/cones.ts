@@ -233,10 +233,12 @@ export class ConeCourse {
       if (c.knocked) {
         ringMat.color.setHex(0xff4757);
         ringMat.opacity = 0.52;
+        c.ring.scale.setScalar(1.0);
         arrowMat.opacity = 0;
       } else if (c.passed) {
         ringMat.color.setHex(0x2ed573);
         ringMat.opacity = 0.55;
+        c.ring.scale.setScalar(1.0);
         arrowMat.opacity = 0;
       } else if (isNext) {
         const pulse = 0.55 + Math.sin(elapsed * 6) * 0.25;

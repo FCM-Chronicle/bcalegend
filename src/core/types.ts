@@ -109,6 +109,9 @@ export type SkillMoveId =
   | 'knock_on'
   | 'stepover';
 
+export type VolleyStyle = 'volley' | 'scissor' | 'header';
+export type MatchPlayStyle = 'full' | 'highlights';
+
 import type { PlayerProfile } from './profile';
 import type { CareerState } from './career';
 
@@ -116,6 +119,11 @@ export interface HudSnapshot {
   phase: GamePhase;
   drill: DrillConfig;
   elapsedSec: number;
+  timeLimitSec: number; // 0 = unlimited (free practice)
+  attemptsLeft: number; // -1 = unlimited (free practice)
+  maxAttempts: number;
+  trainingSessionsLeft: number;
+  drillFailedReason: 'timeout' | 'attempts' | null;
   goalsInSet: number;
   targetGoals: number;
   conesPassed: number;
@@ -126,13 +134,19 @@ export interface HudSnapshot {
   hasBall: boolean;
   isCharging: boolean;
   chargeRatio: number; // 0..1
+  chargeMode: 'ground' | 'loft' | null;
   curveInput: number;  // -1 (left curl) .. 0 .. +1 (right curl)
   stamina: number;     // 0..1
+  isExhausted: boolean;
   isSprinting: boolean;
+  tackleCooldownRatio: number; // 0 (ready) .. 1 (cooling)
   speedBoostRatio: number; // 0..1 active 치달 burst buff
   lastShotSpeedKmh: number;
   combo: number;
   pointerLocked: boolean;
+  mouseSensitivity: number;
+  skyPreset: 'day' | 'sunset' | 'night' | 'incursion';
+  weatherPreset: 'clear' | 'rain' | 'snow' | 'fog';
   stats: PlayerStats;
   profile: PlayerProfile;
   career: CareerState;
@@ -191,6 +205,61 @@ export interface HudSnapshot {
     awayColor: string;
     carrierName: string | null;
     carrierOvr: number | null;
+    liveRating: number;
+    ratingEvent: { delta: number; label: string; id: number } | null;
+    ratingEvents: Array<{ delta: number; label: string; id: number }>;
+    yellowCards: number;
+    redCard: boolean;
+    foulsCount: number;
+    userAssists: number;
+    userPassesCompleted: number;
+    userTurnovers: number;
+    squadRole: 'bench' | 'rotation' | 'starter';
+    entryMinute: number;
+    postGoalStage: 'none' | 'celebration' | 'replay';
+    postGoalTimer: number;
+    lastGoalByHome: boolean;
+    lastGoalByUser: boolean;
+    lastGoalSpeedKmh: number;
+    lastGoalDistM: number;
+    celebrationMove: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point' | null;
+    matchHalf: 1 | 2;
+    halftime: boolean;
+    clockDisplay: string;
+    addedMinutes: number;
+    playStyle: MatchPlayStyle;
+    highlightIndex: number;
+    highlightTotal: number;
+    highlightIntro: {
+      minute: number;
+      title: string;
+      sub: string;
+      countdown: number; // 3, 2, 1
+    } | null;
+    clutchIntensity: number;
+    volleyRing: {
+      active: boolean;
+      progress: number; // 0..1 outer ring shrinking to target
+      sweetStart: number;
+      sweetEnd: number;
+      screenX: number; // 0..1 normalized viewport
+      screenY: number; // 0..1 normalized viewport
+      style: VolleyStyle;
+      result: 'none' | 'perfect' | 'good' | 'miss';
+    } | null;
+  } | null;
+  cutscene: {
+    active: boolean;
+    kind: 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire';
+    kicker: string;
+    title: string;
+    subtitle: string;
+    badge: string;
+    clubColorCss: string;
+    accentCss: string;
+    progress: number;
+    queueIndex: number;
+    queueTotal: number;
   } | null;
   dispossessFlash: number; // 0..1 red vignette intensity when losing the ball
   passTargetState: {
@@ -215,6 +284,7 @@ export interface InputState {
   forward: number; // -1..1
   right: number;   // -1..1
   sprint: boolean;
+  shield: boolean;
   curveDir: number; // -1 (Q: left curl) | 0 | +1 (E: right curl)
   lookDeltaX: number;
   lookDeltaY: number;
@@ -224,7 +294,12 @@ export interface InputState {
   chargeDuration: number; // seconds held
   resetBallPressed: boolean;
   callPassPressed: boolean;
+  triggerRunPressed: boolean;
   loftPassPressed: boolean;
+  loftCharging: boolean;
+  loftJustReleased: boolean;
+  loftDuration: number;
+  tacklePressed: boolean;
   skillRequested: SkillMoveId | null;
   pointerLocked: boolean;
   isTouchDevice: boolean;

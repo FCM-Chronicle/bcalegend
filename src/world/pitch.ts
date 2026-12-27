@@ -3,8 +3,10 @@ import { COLORS, PITCH } from '../core/constants';
 import {
   createBoardTexture,
   createGrassTexture,
+  createIncursionEarthTexture,
   createRunningTrackTexture,
-  createSkyTexture,
+  createSkyTextureForPreset,
+  type SkyPreset,
 } from './textures';
 
 /**
@@ -15,6 +17,11 @@ import {
 export class PitchEnvironment {
   readonly group = new THREE.Group();
   private readonly flags: THREE.Mesh[] = [];
+  private skyMat!: THREE.MeshBasicMaterial;
+  private sunDisc!: THREE.Mesh;
+  private incursionPlanetGroup = new THREE.Group();
+  private incursionPlanetMesh!: THREE.Mesh;
+  private currentSkyPreset: SkyPreset = 'day';
 
   constructor() {
     this.buildSky();
@@ -30,23 +37,99 @@ export class PitchEnvironment {
 
   private buildSky(): void {
     const skyGeo = new THREE.SphereGeometry(210, 32, 20);
-    const skyMat = new THREE.MeshBasicMaterial({
-      map: createSkyTexture(),
+    this.skyMat = new THREE.MeshBasicMaterial({
+      map: createSkyTextureForPreset('day'),
       side: THREE.BackSide,
       fog: false,
       depthWrite: false,
     });
-    const sky = new THREE.Mesh(skyGeo, skyMat);
+    const sky = new THREE.Mesh(skyGeo, this.skyMat);
     this.group.add(sky);
 
-    // Subtle warm sun disc matching directional light direction
-    const sunDisc = new THREE.Mesh(
+    this.sunDisc = new THREE.Mesh(
       new THREE.CircleGeometry(7.5, 24),
       new THREE.MeshBasicMaterial({ color: 0xfff5d8, fog: false })
     );
-    sunDisc.position.set(110, 128, 75);
-    sunDisc.lookAt(0, 0, 0);
-    this.group.add(sunDisc);
+    this.sunDisc.position.set(110, 128, 75);
+    this.sunDisc.lookAt(0, 0, 0);
+    this.group.add(this.sunDisc);
+
+    // Settings-only Incursion alternate Earth looming semi-transparently behind the goal
+    const earthTex = createIncursionEarthTexture();
+    this.incursionPlanetMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(34, 34, 24),
+      new THREE.MeshBasicMaterial({
+        map: earthTex,
+        transparent: true,
+        opacity: 0.46,
+        fog: false,
+        depthWrite: false,
+      })
+    );
+    this.incursionPlanetGroup.add(this.incursionPlanetMesh);
+
+    const earthHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(38.5, 30, 22),
+      new THREE.MeshBasicMaterial({
+        color: 0x9bb7d9,
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+        depthWrite: false,
+      })
+    );
+    this.incursionPlanetGroup.add(earthHalo);
+
+    const riftRing = new THREE.Mesh(
+      new THREE.TorusGeometry(44, 0.7, 8, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0xd98066,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+        depthWrite: false,
+      })
+    );
+    riftRing.rotation.x = 0.42;
+    riftRing.rotation.y = 0.28;
+    this.incursionPlanetGroup.add(riftRing);
+
+    this.incursionPlanetGroup.position.set(-20, 58, -142);
+    this.incursionPlanetGroup.visible = false;
+    this.group.add(this.incursionPlanetGroup);
+  }
+
+  setSkyPreset(preset: SkyPreset): void {
+    if (this.currentSkyPreset === preset) return;
+    this.currentSkyPreset = preset;
+    if (this.skyMat.map) this.skyMat.map.dispose();
+    this.skyMat.map = createSkyTextureForPreset(preset);
+    this.skyMat.needsUpdate = true;
+
+    const sunMat = this.sunDisc.material as THREE.MeshBasicMaterial;
+    if (preset === 'day') {
+      this.sunDisc.visible = true;
+      sunMat.color.setHex(0xfff5d8);
+      this.sunDisc.position.set(110, 128, 75);
+      this.incursionPlanetGroup.visible = false;
+    } else if (preset === 'sunset') {
+      this.sunDisc.visible = true;
+      sunMat.color.setHex(0xff8e42);
+      this.sunDisc.position.set(50, 22, -162);
+      this.incursionPlanetGroup.visible = false;
+    } else if (preset === 'night') {
+      this.sunDisc.visible = true;
+      sunMat.color.setHex(0xe8eefc);
+      this.sunDisc.position.set(-64, 96, -132);
+      this.incursionPlanetGroup.visible = false;
+    } else {
+      this.sunDisc.visible = false;
+      this.incursionPlanetGroup.visible = true;
+    }
+    this.sunDisc.lookAt(0, 0, 0);
   }
 
   private buildTurfAndSurround(): void {
@@ -144,11 +227,11 @@ export class PitchEnvironment {
     spot.position.set(0, 0.014, spotZ);
     this.group.add(spot);
 
-    // Penalty arc (the portion outside the penalty box)
+    // Penalty arc (the portion outside the penalty box, bulging toward +Z after rotation.x = -PI/2)
     const arcRadius = PITCH.PENALTY_ARC_RADIUS;
     const dy = pbFrontZ - spotZ; // 5.5m
     const halfAngle = Math.acos(Math.max(-1, Math.min(1, dy / arcRadius)));
-    const arcGeo = new THREE.RingGeometry(arcRadius - lw / 2, arcRadius + lw / 2, 48, 1, Math.PI / 2 - halfAngle, halfAngle * 2);
+    const arcGeo = new THREE.RingGeometry(arcRadius - lw / 2, arcRadius + lw / 2, 48, 1, -Math.PI / 2 - halfAngle, halfAngle * 2);
     const arc = new THREE.Mesh(arcGeo, lineMat);
     arc.rotation.x = -Math.PI / 2;
     arc.position.set(0, 0.012, spotZ);
@@ -401,6 +484,9 @@ export class PitchEnvironment {
     // Gentle breeze ripple on corner flags
     for (let i = 0; i < this.flags.length; i++) {
       this.flags[i].rotation.y = Math.sin(elapsed * 3.1 + i * 1.4) * 0.22;
+    }
+    if (this.incursionPlanetGroup.visible) {
+      this.incursionPlanetMesh.rotation.y = elapsed * 0.03;
     }
   }
 }

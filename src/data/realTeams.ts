@@ -1,7 +1,14 @@
 import rawData from './clubs.json';
-import { AWAY_433, HOME_433, type FormationSlot, type TeamSide } from './formations';
+import {
+  getClubTactics,
+  getFormationSlots,
+  type FormationId,
+  type FormationSlot,
+  type TacticalProfile,
+  type TeamSide,
+} from './formations';
 
-/** Compact tuple: [name, pos, ovr, pace, sho, pas, dri, def, phy, leftFoot(0|1), altPos] */
+/** Compact tuple: [name, pos, ovr, pace, sho, pas, dri, def, phy, leftFoot(0|1), altPos, koName?, nationality?] */
 type PlayerTuple = [
   string,
   string,
@@ -14,6 +21,8 @@ type PlayerTuple = [
   number,
   number,
   string,
+  string?,
+  string?,
 ];
 
 interface RawClub {
@@ -29,6 +38,8 @@ interface RawClub {
 
 export interface RealPlayer {
   name: string;
+  koName: string;
+  nationality: string;
   position: string;
   ovr: number;
   pace: number;
@@ -76,6 +87,8 @@ export const ALL_CLUBS: RealClub[] = parsed.clubs.map((c) => ({
   },
   players: c.players.map((p) => ({
     name: p[0],
+    koName: p[11] || p[0],
+    nationality: p[12] || '',
     position: p[1],
     ovr: p[2],
     pace: p[3],
@@ -123,14 +136,21 @@ const KLEAGUE_RIVALS: Record<string, string> = {
 const LEAGUE_DISPLAY_NAMES: Record<string, string> = {
   'K League 1': 'K리그 1',
   'Premier League': '프리미어리그',
+  'EFL Championship': 'EFL 챔피언십',
+  'EFL League One': 'EFL 리그 원',
+  'EFL League Two': 'EFL 리그 투',
   'LALIGA EA SPORTS': '라리가',
+  'LALIGA HYPERMOTION': '라리가 2 (하이퍼모션)',
   Bundesliga: '분데스리가',
+  'Bundesliga 2': '2. 분데스리가',
+  '3. Liga': '3. 리가',
   'Serie A Enilive': '세리에 A',
+  'Serie BKT': '세리에 B',
   "Ligue 1 McDonald's": '리그 1',
+  'Ligue 2 BKT': '리그 2',
   Eredivisie: '에레디비시',
   'Liga Portugal': '프리메이라리가',
   'Scottish Premiership': '스코틀랜드 리그',
-  'EFL Championship': 'EFL 챔피언십',
   'Trendyol Süper Lig': '튀르키예 쉬페르리그',
   MLS: 'MLS',
   'ROSHN Saudi League': '사우디 리그',
@@ -146,6 +166,13 @@ const LEAGUE_TIER_MULT: Record<string, number> = {
   'Liga Portugal': 1.08,
   Eredivisie: 1.08,
   'EFL Championship': 1.02,
+  'LALIGA HYPERMOTION': 0.92,
+  'Bundesliga 2': 0.92,
+  'Serie BKT': 0.90,
+  'Ligue 2 BKT': 0.88,
+  'EFL League One': 0.78,
+  '3. Liga': 0.74,
+  'EFL League Two': 0.68,
   MLS: 1.02,
   'ROSHN Saudi League': 1.05,
   'Trendyol Süper Lig': 1.0,
@@ -153,6 +180,40 @@ const LEAGUE_TIER_MULT: Record<string, number> = {
   'K League 1': 0.85,
   CSL: 0.82,
 };
+
+export type StadiumTier = 'low' | 'mid' | 'elite';
+
+export function getStadiumTierForLeague(league: string, clubOvr?: number): StadiumTier {
+  if (
+    league === 'Premier League' ||
+    league === 'LALIGA EA SPORTS' ||
+    league === 'Bundesliga' ||
+    league === 'Serie A Enilive' ||
+    league === "Ligue 1 McDonald's"
+  ) {
+    return 'elite';
+  }
+  if (
+    league === 'K League 1' ||
+    league === 'CSL' ||
+    league === 'Scottish Premiership' ||
+    league === 'EFL League One' ||
+    league === 'EFL League Two' ||
+    league === '3. Liga'
+  ) {
+    return 'low';
+  }
+  if (clubOvr !== undefined && clubOvr >= 84) {
+    return 'elite';
+  }
+  return 'mid';
+}
+
+export function getStadiumTierLabel(tier: StadiumTier): string {
+  if (tier === 'elite') return '메가 아레나';
+  if (tier === 'mid') return '프로 스타디움';
+  return '지역 경기장';
+}
 
 export function getLeagueDisplayName(league: string): string {
   return LEAGUE_DISPLAY_NAMES[league] ?? league;
@@ -265,9 +326,13 @@ function paceToFieldSpeed(pace: number, isGk: boolean): number {
 export function buildClubFormation(
   club: RealClub,
   team: TeamSide,
-  kitColors: { jersey: number; shorts: number; sock: number }
+  kitColors: { jersey: number; shorts: number; sock: number },
+  formationOverride?: FormationId,
+  kitType: 0 | 1 = 0
 ): FormationSlot[] {
-  const base = team === 'home' ? HOME_433 : AWAY_433;
+  const tactics: TacticalProfile = getClubTactics(club.id, club.ovr);
+  const chosenForm = formationOverride ?? tactics.formation;
+  const base = getFormationSlots(chosenForm, team);
   const used = new Set<number>();
 
   return base.map((slot) => {
@@ -293,10 +358,13 @@ export function buildClubFormation(
         dribbling: p.dribbling,
         defending: p.defending,
         speed: paceToFieldSpeed(p.pace, slot.role === 'GK'),
+        league: club.league,
+        clubId: club.id,
+        kitType,
         kitColors,
       };
     }
-    return { ...slot, playerName: club.shortCode, ovr: club.ovr, kitColors };
+    return { ...slot, playerName: club.shortCode, ovr: club.ovr, league: club.league, clubId: club.id, kitType, kitColors };
   });
 }
 

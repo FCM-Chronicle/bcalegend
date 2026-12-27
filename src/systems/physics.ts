@@ -35,54 +35,119 @@ export class PhysicsSystem {
     this.collideCirclePost(player.pos, PLAYER.RADIUS, -GOAL.HALF_WIDTH, GOAL.LINE_Z, GOAL.POST_RADIUS);
     this.collideCirclePost(player.pos, PLAYER.RADIUS, GOAL.HALF_WIDTH, GOAL.LINE_Z, GOAL.POST_RADIUS);
 
-    // 2. First-person responsive dribble interaction
+    // 2. First-person rhythmic foot-touch dribble (real push-roll-catch cycle, no puck-sliding glue!)
     if (ball.kickCooldown > 0) {
       ball.kickCooldown = Math.max(0, ball.kickCooldown - dt);
     }
     if (ball.dribbleSoundCooldown > 0) {
       ball.dribbleSoundCooldown = Math.max(0, ball.dribbleSoundCooldown - dt);
     }
+    if (ball.dribbleTouchTimer > 0) {
+      ball.dribbleTouchTimer = Math.max(0, ball.dribbleTouchTimer - dt);
+    }
 
     const dxToBall = ball.pos.x - player.pos.x;
     const dzToBall = ball.pos.z - player.pos.z;
     const distXZ = Math.hypot(dxToBall, dzToBall);
-    ball.inControl = skillOverridingBall || (distXZ <= BALL.CONTROL_RADIUS && ball.pos.y < 0.85);
+    ball.inControl = skillOverridingBall || (distXZ <= BALL.CONTROL_RADIUS && ball.pos.y < 1.15);
 
-    if (!skillOverridingBall && ball.kickCooldown <= 0 && ball.pos.y < 0.72) {
+    if (!skillOverridingBall && ball.kickCooldown <= 0 && ball.pos.y < 1.1) {
       const pSpeed = Math.hypot(player.vel.x, player.vel.z);
-      if (distXZ <= BALL.CONTROL_RADIUS && pSpeed > 0.25) {
-        // Compute ideal dribble spot ahead of player's movement (blended subtly with look yaw)
-        const moveDirX = player.vel.x / pSpeed;
-        const moveDirZ = player.vel.z / pSpeed;
-        const lookDirX = -Math.sin(player.yaw);
-        const lookDirZ = -Math.cos(player.yaw);
+      const lookDirX = -Math.sin(player.yaw);
+      const lookDirZ = -Math.cos(player.yaw);
+      if (distXZ <= BALL.CONTROL_RADIUS) {
+        if (pSpeed > 0.35) {
+          const moveDirX = player.vel.x / pSpeed;
+          const moveDirZ = player.vel.z / pSpeed;
+          const forwardDot = moveDirX * lookDirX + moveDirZ * lookDirZ;
+          let targetDirX = moveDirX;
+          let targetDirZ = moveDirZ;
+          if (forwardDot > 0.15) {
+            targetDirX = moveDirX * 0.48 + lookDirX * 0.52;
+            targetDirZ = moveDirZ * 0.48 + lookDirZ * 0.52;
+            const l = Math.hypot(targetDirX, targetDirZ) || 1;
+            targetDirX /= l;
+            targetDirZ /= l;
+          }
 
-        // When moving forward/diagonally, keep ball right in front of your vision cone
-        const forwardDot = moveDirX * lookDirX + moveDirZ * lookDirZ;
-        let targetDirX = moveDirX;
-        let targetDirZ = moveDirZ;
-        if (forwardDot > 0.25) {
-          targetDirX = moveDirX * 0.65 + lookDirX * 0.35;
-          targetDirZ = moveDirZ * 0.65 + lookDirZ * 0.35;
-          const l = Math.hypot(targetDirX, targetDirZ) || 1;
-          targetDirX /= l;
-          targetDirZ /= l;
+          const rightDirX = -targetDirZ;
+          const rightDirZ = targetDirX;
+          const minLead = player.isSprinting ? 0.58 : 0.46;
+          const perpErr = dxToBall * rightDirX + dzToBall * rightDirZ;
+          const fwdErr = dxToBall * targetDirX + dzToBall * targetDirZ;
+          const touchReach = player.isSprinting ? 1.32 : 1.08;
+          const statCadenceBonus = Math.max(0, (dribbleStat - 60) * 0.002);
+
+          // Crisp rhythmic foot push: accounts for friction so the ball ALWAYS stays ahead of your stride!
+          if (ball.dribbleTouchTimer <= 0 && (distXZ <= touchReach || fwdErr <= minLead + 0.1)) {
+            const side = ball.dribbleFootSide;
+            ball.dribbleFootSide = (side === 1 ? -1 : 1) as 1 | -1;
+            const extraPush = player.isSprinting ? 2.4 : 1.5;
+            const tapSpeed = Math.max(2.6, pSpeed * 1.18 + extraPush);
+            const weave = side * (player.isSprinting ? 0.04 : 0.06);
+            const dirX = targetDirX + rightDirX * weave;
+            const dirZ = targetDirZ + rightDirZ * weave;
+            const dl = Math.hypot(dirX, dirZ) || 1;
+            ball.vel.x = (dirX / dl) * tapSpeed;
+            ball.vel.z = (dirZ / dl) * tapSpeed;
+            if (ball.pos.y <= BALL.RADIUS + 0.18 && Math.abs(ball.vel.y) < 1.5) {
+              ball.vel.y = player.isSprinting ? 0.12 : 0.04;
+            }
+            ball.spin.set((dirZ / dl) * 8.0, ball.spin.y * 0.5, -(dirX / dl) * 8.0);
+            ball.dribbleTouchTimer = Math.max(0.22, (player.isSprinting ? 0.3 : 0.38) - statCadenceBonus);
+            player.triggerDribbleTap(side, player.isSprinting);
+            if (ball.dribbleSoundCooldown <= 0 && pSpeed > 1.1) {
+              this.bus.emit('dribbleTouch', { speed: pSpeed + extraPush * 0.3 });
+              ball.dribbleSoundCooldown = 0.28;
+            }
+          } else {
+            // Between touches: crisp lateral guidance so cuts never drop the ball behind you!
+            const steerRate = 9.0 + Math.max(0, dribbleStat - 50) * 0.14;
+            if (Math.abs(perpErr) > 0.14) {
+              ball.vel.x += -rightDirX * perpErr * steerRate * dt;
+              ball.vel.z += -rightDirZ * perpErr * steerRate * dt;
+            }
+            // Never let the player outrun the ball — match pace immediately when ball approaches front foot!
+            if (fwdErr < minLead + 0.12) {
+              const targetFwdVel = pSpeed + (minLead + 0.18 - fwdErr) * 9.5;
+              const curFwdVel = ball.vel.x * targetDirX + ball.vel.z * targetDirZ;
+              if (curFwdVel < targetFwdVel) {
+                const boost = (targetFwdVel - curFwdVel) * Math.min(1, dt * 22);
+                ball.vel.x += targetDirX * boost;
+                ball.vel.z += targetDirZ * boost;
+              }
+            }
+          }
+
+          // Hard front-pocket guard so sprinting at high speed NEVER leaves the ball behind your heels!
+          const curFwd = (ball.pos.x - player.pos.x) * targetDirX + (ball.pos.z - player.pos.z) * targetDirZ;
+          if (curFwd < minLead * 0.65) {
+            const pushFwd = minLead * 0.65 - curFwd;
+            ball.pos.x += targetDirX * pushFwd;
+            ball.pos.z += targetDirZ * pushFwd;
+          }
+        } else {
+          // Hold & trap ball calmly at feet when standing still / lining up a shot
+          const targetX = player.pos.x + lookDirX * BALL.DRIBBLE_LEAD;
+          const targetZ = player.pos.z + lookDirZ * BALL.DRIBBLE_LEAD;
+          ball.vel.x += ((targetX - ball.pos.x) * 8.5 - ball.vel.x) * Math.min(1, dt * 10);
+          ball.vel.z += ((targetZ - ball.pos.z) * 8.5 - ball.vel.z) * Math.min(1, dt * 10);
+          ball.vel.y *= Math.max(0, 1 - dt * 8);
         }
 
-        const lead = player.isSprinting ? BALL.DRIBBLE_LEAD_SPRINT : BALL.DRIBBLE_LEAD;
-        const targetX = player.pos.x + targetDirX * lead;
-        const targetZ = player.pos.z + targetDirZ * lead;
-
-        // Higher dribble stat => tighter magnetic touch spring
-        const tightness = 7.5 + ((dribbleStat - 50) / 50) * 4.5;
-        const pullX = (targetX - ball.pos.x) * tightness;
-        const pullZ = (targetZ - ball.pos.z) * tightness;
-        ball.vel.x += (player.vel.x * 0.96 + pullX - ball.vel.x) * Math.min(1, dt * 11);
-        ball.vel.z += (player.vel.z * 0.96 + pullZ - ball.vel.z) * Math.min(1, dt * 11);
-
-        if (ball.dribbleSoundCooldown <= 0 && pSpeed > 1.2) {
-          this.bus.emit('dribbleTouch', { speed: pSpeed });
-          ball.dribbleSoundCooldown = player.isSprinting ? 0.3 : 0.42;
+        // Generous soft leash ahead so pushed balls roll out nicely without ever escaping control
+        const leadMax = player.isSprinting ? BALL.DRIBBLE_LEAD_SPRINT + 0.68 : BALL.DRIBBLE_LEAD + 0.48;
+        const ldx = ball.pos.x - player.pos.x;
+        const ldz = ball.pos.z - player.pos.z;
+        const ld = Math.hypot(ldx, ldz);
+        if (ld > leadMax && ld > 0.01) {
+          const pull = (ld - leadMax) * 18 * dt;
+          ball.vel.x -= (ldx / ld) * pull;
+          ball.vel.z -= (ldz / ld) * pull;
+          if (ld > leadMax + 0.42) {
+            ball.pos.x = player.pos.x + (ldx / ld) * (leadMax + 0.42);
+            ball.pos.z = player.pos.z + (ldz / ld) * (leadMax + 0.42);
+          }
         }
       } else if (distXZ < PLAYER.RADIUS + BALL.RADIUS + 0.08 && distXZ > 0.001) {
         // Gentle body bump push so the player never clips inside the ball
@@ -90,66 +155,80 @@ export class PhysicsSystem {
         const nz = dzToBall / distXZ;
         ball.pos.x = player.pos.x + nx * (PLAYER.RADIUS + BALL.RADIUS + 0.08);
         ball.pos.z = player.pos.z + nz * (PLAYER.RADIUS + BALL.RADIUS + 0.08);
-        ball.vel.x = Math.max(ball.vel.x, player.vel.x) * 0.8 + nx * 1.4;
-        ball.vel.z = Math.max(ball.vel.z, player.vel.z) * 0.8 + nz * 1.4;
+        ball.vel.x = player.vel.x * 0.8 + nx * 1.4;
+        ball.vel.z = player.vel.z * 0.8 + nz * 1.4;
       }
     }
 
-    // 3. Ball integration (gravity, subtle Magnus curve, drag)
-    const prevZ = ball.pos.z;
-    if (!skillOverridingBall) {
-      ball.vel.y -= BALL.GRAVITY * dt;
+    // 3. Ball integration (sub-stepped at high speeds to eliminate post/net tunneling!)
+    const estSpeed = ball.vel.length();
+    const subSteps = !skillOverridingBall && estSpeed > 14 ? Math.min(4, Math.ceil((estSpeed * dt) / 0.14)) : 1;
+    const subDt = dt / subSteps;
 
-      // Realistic Magnus side curve (gentle graceful bend ~1.5-2.5m over 20m, no boomerang!)
-      if (Math.abs(ball.spin.y) > 0.25) {
-        const airBoost = ball.pos.y > BALL.RADIUS + 0.03 ? 1.0 : 0.28;
-        const curveAccel = ball.spin.y * 0.028 * airBoost;
-        ball.vel.x += ball.vel.z * curveAccel * dt;
-        ball.vel.z += -ball.vel.x * curveAccel * dt;
-        ball.spin.y *= Math.max(0, 1 - dt * 0.58);
+    for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
+      const prevX = ball.pos.x;
+      const prevY = ball.pos.y;
+      const prevZ = ball.pos.z;
+
+      if (!skillOverridingBall) {
+        ball.vel.y -= BALL.GRAVITY * subDt;
+
+        // Realistic Magnus side curve (visible on ground curled passes too!)
+        if (Math.abs(ball.spin.y) > 0.25) {
+          const airBoost = ball.pos.y > BALL.RADIUS + 0.03 ? 1.0 : 0.58;
+          const curveAccel = ball.spin.y * 0.028 * airBoost;
+          ball.vel.x += ball.vel.z * curveAccel * subDt;
+          ball.vel.z += -ball.vel.x * curveAccel * subDt;
+          ball.spin.y *= Math.max(0, 1 - subDt * 0.58);
+        }
+
+        // Air drag
+        const airFactor = Math.max(0, 1 - BALL.AIR_DRAG * subDt);
+        ball.vel.x *= airFactor;
+        ball.vel.z *= airFactor;
+
+        // Clamp max ball speed
+        const speed = ball.vel.length();
+        if (speed > BALL.MAX_SPEED) {
+          ball.vel.multiplyScalar(BALL.MAX_SPEED / speed);
+        }
+
+        ball.pos.addScaledVector(ball.vel, subDt);
       }
 
-      // Air drag
-      const airFactor = Math.max(0, 1 - BALL.AIR_DRAG * dt);
-      ball.vel.x *= airFactor;
-      ball.vel.z *= airFactor;
-
-      // Clamp max ball speed
-      const speed = ball.vel.length();
-      if (speed > BALL.MAX_SPEED) {
-        ball.vel.multiplyScalar(BALL.MAX_SPEED / speed);
+      // 4. Ground bounce & rolling friction
+      if (ball.pos.y <= BALL.RADIUS) {
+        ball.pos.y = BALL.RADIUS;
+        if (ball.vel.y < -BALL.MIN_BOUNCE_VEL) {
+          ball.vel.y = -ball.vel.y * BALL.RESTITUTION;
+        } else {
+          ball.vel.y = 0;
+        }
+        const friction = Math.max(0, 1 - BALL.GROUND_FRICTION * subDt);
+        ball.vel.x *= friction;
+        ball.vel.z *= friction;
+        ball.spin.y *= friction;
       }
 
-      ball.pos.addScaledVector(ball.vel, dt);
+      // 5. Goalposts & crossbar cylindrical collisions
+      this.collideBallGoalFrame(ball);
+
+      // 6. Goal net collisions (swept back, left, right, top)
+      this.collideBallGoalNets(ball, goal, prevX, prevY, prevZ);
     }
 
-    // 4. Ground bounce & rolling friction
-    if (ball.pos.y <= BALL.RADIUS) {
-      ball.pos.y = BALL.RADIUS;
-      if (ball.vel.y < -BALL.MIN_BOUNCE_VEL) {
-        ball.vel.y = -ball.vel.y * BALL.RESTITUTION;
-      } else {
-        ball.vel.y = 0;
-      }
-      const friction = Math.max(0, 1 - BALL.GROUND_FRICTION * dt);
-      ball.vel.x *= friction;
-      ball.vel.z *= friction;
-      ball.spin.y *= friction;
-    }
-
-    // 5. Goalposts & crossbar cylindrical collisions
-    this.collideBallGoalFrame(ball);
-
-    // 6. Goal net collisions (back, left, right, top)
-    this.collideBallGoalNets(ball, goal, prevZ);
-
-    // 7. Outer back-stop fence & stadium perimeter boards
+    // 7. Outer back-stop fence (matches visual fence width ±18m) & stadium side boards
     const fenceZ = PITCH.MIN_Z - 5.9;
-    if (ball.pos.z < fenceZ + BALL.RADIUS && ball.pos.y < 5.4) {
+    if (Math.abs(ball.pos.x) <= 18.2 && ball.pos.z < fenceZ + BALL.RADIUS && ball.pos.y < 5.4) {
       ball.pos.z = fenceZ + BALL.RADIUS;
       ball.vel.z = Math.abs(ball.vel.z) * 0.35;
     }
-    const boardX = PITCH.WIDTH / 2 + 3.2;
+    // Safety deep boundary behind goal/fence so ball never leaves the world
+    if (ball.pos.z < PITCH.MIN_Z - 9.8 + BALL.RADIUS) {
+      ball.pos.z = PITCH.MIN_Z - 9.8 + BALL.RADIUS;
+      ball.vel.z = Math.abs(ball.vel.z) * 0.35;
+    }
+    const boardX = PITCH.WIDTH / 2 + 3.32;
     if (ball.pos.x < -boardX + BALL.RADIUS) {
       ball.pos.x = -boardX + BALL.RADIUS;
       ball.vel.x = Math.abs(ball.vel.x) * 0.55;
@@ -157,20 +236,20 @@ export class PhysicsSystem {
       ball.pos.x = boardX - BALL.RADIUS;
       ball.vel.x = -Math.abs(ball.vel.x) * 0.55;
     }
-    const backBoardZ = PITCH.MAX_Z + 3.5;
+    const backBoardZ = PITCH.MAX_Z + 8.5;
     if (ball.pos.z > backBoardZ - BALL.RADIUS) {
       ball.pos.z = backBoardZ - BALL.RADIUS;
-      ball.vel.z = -Math.abs(ball.vel.z) * 0.5;
+      ball.vel.z = -Math.abs(ball.vel.z) * 0.45;
     }
 
     // 8. Cone collisions (ball & player)
     for (const c of cones.cones) {
-      // Ball hitting cone
+      // Ball hitting cone (matched closely to visual bottom radius)
       if (ball.pos.y < CONE.HEIGHT + BALL.RADIUS + 0.05) {
         const dx = ball.pos.x - c.pos.x;
         const dz = ball.pos.z - c.pos.z;
         const d = Math.hypot(dx, dz);
-        const hitDist = BALL.RADIUS + CONE.COLLISION_RADIUS * (c.knocked ? 0.45 : 0.88);
+        const hitDist = BALL.RADIUS + CONE.BOTTOM_RADIUS * (c.knocked ? 0.55 : 1.0);
         if (d < hitDist && d > 0.001) {
           const nx = dx / d;
           const nz = dz / d;
@@ -271,13 +350,19 @@ export class PhysicsSystem {
     }
   }
 
-  private collideBallGoalNets(ball: SoccerBall, goal: SoccerGoal, prevZ: number): void {
-    const insideGoalX = Math.abs(ball.pos.x) < GOAL.HALF_WIDTH - 0.02;
-    const insideGoalY = ball.pos.y < GOAL.HEIGHT - 0.02;
-    const insideGoalZ = ball.pos.z < GOAL.LINE_Z && ball.pos.z > GOAL.BACK_Z - 0.25;
+  private collideBallGoalNets(
+    ball: SoccerBall,
+    goal: SoccerGoal,
+    prevX: number,
+    prevY: number,
+    prevZ: number
+  ): void {
+    const insideGoalX = Math.abs(ball.pos.x) < GOAL.HALF_WIDTH + 0.05;
+    const insideGoalY = ball.pos.y < GOAL.HEIGHT + 0.05;
+    const insideGoalZ = ball.pos.z < GOAL.LINE_Z && ball.pos.z > GOAL.BACK_Z - 0.5;
 
-    // Back net
-    if (insideGoalX && insideGoalY && ball.pos.z < GOAL.BACK_Z + BALL.RADIUS && prevZ >= GOAL.BACK_Z - 0.6) {
+    // Back net (swept)
+    if (insideGoalX && insideGoalY && ball.pos.z < GOAL.BACK_Z + BALL.RADIUS && prevZ >= GOAL.BACK_Z - 0.4) {
       const impact = Math.abs(ball.vel.z);
       ball.pos.z = GOAL.BACK_Z + BALL.RADIUS;
       ball.vel.z = Math.abs(ball.vel.z) * 0.14;
@@ -289,11 +374,11 @@ export class PhysicsSystem {
       }
     }
 
-    // Side nets (strictly separate inner vs outer side contact so grazing balls never warp inside!)
+    // Side nets (swept from inside so high-speed shots cannot tunnel out!)
     if (insideGoalZ && insideGoalY) {
       const innerLeft = -GOAL.HALF_WIDTH + BALL.RADIUS;
       const innerRight = GOAL.HALF_WIDTH - BALL.RADIUS;
-      if (ball.pos.x < innerLeft && ball.pos.x > -GOAL.HALF_WIDTH - BALL.RADIUS * 0.3 && ball.vel.x < 0) {
+      if (ball.pos.x < innerLeft && prevX >= -GOAL.HALF_WIDTH - BALL.RADIUS * 0.35 && ball.vel.x < 0) {
         const impact = Math.abs(ball.vel.x);
         ball.pos.x = innerLeft;
         ball.vel.x = Math.abs(ball.vel.x) * 0.18;
@@ -302,7 +387,7 @@ export class PhysicsSystem {
           goal.triggerRipple(-GOAL.HALF_WIDTH, ball.pos.y, ball.pos.z, impact);
           this.bus.emit('netHit', { speed: impact, localX: ball.pos.x, localY: ball.pos.y });
         }
-      } else if (ball.pos.x > innerRight && ball.pos.x < GOAL.HALF_WIDTH + BALL.RADIUS * 0.3 && ball.vel.x > 0) {
+      } else if (ball.pos.x > innerRight && prevX <= GOAL.HALF_WIDTH + BALL.RADIUS * 0.35 && ball.vel.x > 0) {
         const impact = Math.abs(ball.vel.x);
         ball.pos.x = innerRight;
         ball.vel.x = -Math.abs(ball.vel.x) * 0.18;
@@ -314,8 +399,14 @@ export class PhysicsSystem {
       }
     }
 
-    // Top net
-    if (insideGoalX && insideGoalZ && ball.pos.y > GOAL.HEIGHT - BALL.RADIUS && ball.pos.y < GOAL.HEIGHT + BALL.RADIUS * 0.4) {
+    // Top net (swept)
+    if (
+      insideGoalX &&
+      insideGoalZ &&
+      ball.pos.y > GOAL.HEIGHT - BALL.RADIUS &&
+      prevY <= GOAL.HEIGHT + BALL.RADIUS * 0.45 &&
+      ball.vel.y > 0
+    ) {
       const impact = Math.abs(ball.vel.y);
       ball.pos.y = GOAL.HEIGHT - BALL.RADIUS;
       ball.vel.y = -Math.abs(ball.vel.y) * 0.16;

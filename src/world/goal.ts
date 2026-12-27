@@ -267,11 +267,14 @@ export class SoccerGoal {
       const base = net.basePositions;
 
       if (this.ripples.length === 0) {
-        // Quick settle back to rest
-        arr.set(base);
-        pos.needsUpdate = true;
+        if (net.mesh.userData.rippleDirty) {
+          arr.set(base);
+          pos.needsUpdate = true;
+          net.mesh.userData.rippleDirty = false;
+        }
         continue;
       }
+      net.mesh.userData.rippleDirty = true;
 
       net.mesh.updateMatrixWorld();
       for (let i = 0; i < arr.length; i += 3) {
