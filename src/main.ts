@@ -22,6 +22,13 @@ function bootstrap(): void {
     onStartDrill: (id) => game!.startDrill(id),
     onStartMatch: () => game!.startMatch(false),
     onStartLeagueMatch: () => game!.startLeagueMatch(),
+    onStartUcl: () => game!.startUcl(),
+    onStartUclMatch: () => game!.startUclMatch((proceed) => hud!.playUclIntroVideo(proceed)),
+    onStartIntlMatch: () => game!.startIntlMatch(),
+    onPlayBallonDor3D: (winnerName, clubId, season, subtitle) =>
+      game!.playBallonDor3DCutscene(winnerName, clubId, season, subtitle),
+    onPlayNxgn3D: (name, clubId, season, rank, age, ovr) =>
+      game!.playNxgn3DCutscene(name, clubId, season, rank, age, ovr),
     onSetMatchPlayStyle: (style) => game!.setMatchPlayStyle(style),
     onStartSecondHalf: () => game!.startSecondHalf(),
     onQuickSim: () => game!.quickSimRound(),
@@ -60,6 +67,7 @@ function bootstrap(): void {
     onTackle: () => game!.triggerTackle(),
     onCelebrate: (move) => game!.triggerCelebration(move),
     onSkipPostGoal: () => game!.skipPostGoal(),
+    onExportReplay: () => game!.exportReplayVideo(),
     onSaveProfile: (p) => game!.updateProfile(p),
     onSelectDrill: (id) => game!.loadDrill(id, true),
     onResume: () => game!.resume(),

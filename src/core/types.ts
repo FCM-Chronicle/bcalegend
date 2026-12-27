@@ -147,6 +147,7 @@ export interface HudSnapshot {
   mouseSensitivity: number;
   skyPreset: 'day' | 'sunset' | 'night' | 'incursion';
   weatherPreset: 'clear' | 'rain' | 'snow' | 'fog';
+  graphicsQuality: 'ultra_low' | 'low' | 'medium' | 'high';
   stats: PlayerStats;
   profile: PlayerProfile;
   career: CareerState;
@@ -222,7 +223,7 @@ export interface HudSnapshot {
     lastGoalByUser: boolean;
     lastGoalSpeedKmh: number;
     lastGoalDistM: number;
-    celebrationMove: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point' | null;
+    celebrationMove: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'mask_slide' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point' | null;
     matchHalf: 1 | 2;
     halftime: boolean;
     clockDisplay: string;
@@ -250,7 +251,15 @@ export interface HudSnapshot {
   } | null;
   cutscene: {
     active: boolean;
-    kind: 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire';
+    kind:
+      | 'transfer'
+      | 'title'
+      | 'golden_boot'
+      | 'assist_king'
+      | 'retire'
+      | 'ballon_dor'
+      | 'nxgn'
+      | 'intl_title';
     kicker: string;
     title: string;
     subtitle: string;

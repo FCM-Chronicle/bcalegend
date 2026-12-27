@@ -50,6 +50,7 @@ import {
   createInitialCareer,
   formatMoneyK,
   getAgePhaseInfo,
+  getRetirementChance,
   getCoachCampCostK,
   getExtraTrainingCostK,
   getNextUserFixture,
@@ -65,6 +66,11 @@ import {
   MAX_SKILL_SESSIONS_PER_SEASON,
   quickSimCurrentRound,
   recordCareerMatch,
+  awardUclTrophyIfChampion,
+  awardInternationalTrophyIfChampion,
+  generateSeasonBallonDor,
+  generateSeasonNxgn50,
+  startUclCampaign,
   renewCurrentContract,
   saveCareerState,
   SHOP_ITEMS,
@@ -90,6 +96,19 @@ import {
   type SaveSlotSummary,
 } from '../core/saveManager';
 import type { SkillMoveId } from '../core/types';
+import {
+  getNextUserUclFixture,
+  getUclPhaseLabel,
+  isEuropeanUclLeague,
+  isUclMatchDue,
+  recordUserUclMatchResult,
+} from '../core/ucl';
+import {
+  getIntlPhaseLabel,
+  getNextUserIntlFixture,
+  getOrCreateNationalTeamClub,
+  recordUserIntlMatchResult,
+} from '../core/international';
 
 /**
  * Coordinates the entire 3D first-person soccer training mode:
@@ -562,10 +581,16 @@ export class TrainingGame {
     this.emitHud();
   }
 
-  setGraphicsQuality(tier: 'low' | 'medium' | 'high'): void {
-    this.engine.applyQualityTier(tier);
-    const labels = { low: '낮음', medium: '보통', high: '높음' } as const;
+  setGraphicsQuality(tier: 'ultra_low' | 'low' | 'medium' | 'high'): void {
+    this.engine.applyQualityTier(tier, true);
+    const labels = {
+      ultra_low: '초저전력 (30fps · 발열 최소)',
+      low: '낮음 (30fps · 저발열)',
+      medium: this.engine.isMobileTouch ? '보통 (40fps)' : '보통 (60fps)',
+      high: '높음 (60fps)',
+    } as const;
     this.showToast(`그래픽 품질: ${labels[tier]}`, 'info', 1.8);
+    this.emitHud();
   }
 
   setWeatherPreset(preset: WeatherPreset): void {
@@ -583,6 +608,7 @@ export class TrainingGame {
       fog: '안개',
     };
     this.showToast(`날씨 변경: ${labels[preset]}`, 'info', 1.8);
+    this.engine.requestRender();
     this.emitHud();
   }
 
@@ -594,6 +620,7 @@ export class TrainingGame {
     }
     const label = getStadiumTierLabel(tier);
     this.showToast(`개발자 옵션: 경기장 → ${label}`, 'good', 2.0);
+    this.engine.requestRender();
     this.emitHud();
   }
 
@@ -605,7 +632,18 @@ export class TrainingGame {
     this.emitHud();
   }
 
-  devPreviewCutscene(kind: 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire' | 'treble'): void {
+  devPreviewCutscene(
+    kind:
+      | 'transfer'
+      | 'title'
+      | 'golden_boot'
+      | 'assist_king'
+      | 'retire'
+      | 'treble'
+      | 'ballon_dor'
+      | 'nxgn'
+      | 'intl_title'
+  ): void {
     const club = getClubById(this.career.clubId);
     const tier = getStadiumTierForLeague(club.league, club.ovr);
     const base = {
@@ -618,6 +656,33 @@ export class TrainingGame {
       bootHex: this.profile.bootColor,
       badge: `DEV PREVIEW · S${this.career.season}`,
     };
+
+    if (kind === 'ballon_dor') {
+      this.playBallonDor3DCutscene(
+        this.profile.name,
+        this.career.clubId,
+        this.career.season,
+        `시즌 ${Math.max(20, this.career.seasonGoals)}골 ${Math.max(10, this.career.seasonAssists ?? 0)}도움 · 세계 최고의 선수 (미리보기)`
+      );
+      return;
+    }
+
+    if (kind === 'nxgn') {
+      this.playNxgn3DCutscene(
+        this.profile.name,
+        this.career.clubId,
+        this.career.season,
+        1,
+        this.career.age,
+        this.getOvr()
+      );
+      return;
+    }
+
+    if (kind === 'intl_title') {
+      this.playIntlTitle3DCutscene('FIFA 월드컵', 'KOR', this.career.season, 5, 3);
+      return;
+    }
 
     if (kind === 'transfer') {
       const target = getClubById('Bundesliga::FC Bayern München');
@@ -704,6 +769,102 @@ export class TrainingGame {
       });
     }
     this.playCutsceneSequence(items, tier);
+  }
+
+  playBallonDor3DCutscene(
+    winnerName: string,
+    clubId: string,
+    season: number,
+    subtitle: string
+  ): void {
+    const club = getClubById(clubId);
+    this.playCutsceneSequence(
+      [
+        {
+          kind: 'ballon_dor',
+          kicker: "BALLON D'OR WINNER",
+          title: `${winnerName}`,
+          subtitle,
+          badge: `S${season} · BALLON D'OR`,
+          clubJerseyHex: this.cssHexToNum(club.kit.jersey, 0x111827),
+          clubShortsHex: this.cssHexToNum(club.kit.shorts, 0x111827),
+          clubSockHex: this.cssHexToNum(club.kit.sock, 0xffd147),
+          clubColorCss: club.kit.jersey,
+          accentHex: 0xffd166,
+          accentCss: '#ffd166',
+          league: club.league,
+          userName: winnerName,
+          bootHex: this.profile.bootColor,
+          durationSec: 7.5,
+        },
+      ],
+      'elite'
+    );
+  }
+
+  playNxgn3DCutscene(
+    entryName: string,
+    clubId: string,
+    season: number,
+    rank: number,
+    age: number,
+    ovr: number
+  ): void {
+    const club = getClubById(clubId);
+    this.playCutsceneSequence(
+      [
+        {
+          kind: 'nxgn',
+          kicker: `NXGN 50 · WORLD #${rank}`,
+          title: `${entryName}`,
+          subtitle: `${club.displayName} · 만 ${age}세 · OVR ${ovr} · 차세대 월드클래스 유망주`,
+          badge: `S${season} · NXGN WONDERKID`,
+          clubJerseyHex: this.cssHexToNum(club.kit.jersey, 0x10b981),
+          clubShortsHex: this.cssHexToNum(club.kit.shorts, 0x111827),
+          clubSockHex: this.cssHexToNum(club.kit.sock, 0x34d399),
+          clubColorCss: club.kit.jersey,
+          accentHex: 0x34d399,
+          accentCss: '#34d399',
+          league: club.league,
+          userName: entryName,
+          bootHex: this.profile.bootColor,
+          durationSec: 6.5,
+        },
+      ],
+      'elite'
+    );
+  }
+
+  playIntlTitle3DCutscene(
+    competitionName: string,
+    nationCode: string,
+    season: number,
+    userGoals: number,
+    userAssists: number
+  ): void {
+    const natClub = getOrCreateNationalTeamClub(nationCode);
+    this.playCutsceneSequence(
+      [
+        {
+          kind: 'intl_title',
+          kicker: `${competitionName} CHAMPION`,
+          title: `${natClub.displayName} 우승!`,
+          subtitle: `${this.profile.name} (#${this.profile.number}) · 대회 ${userGoals}골 ${userAssists}도움 · 정상 등극`,
+          badge: `S${season} · ${competitionName}`,
+          clubJerseyHex: this.cssHexToNum(natClub.kit.jersey, 0xd61f38),
+          clubShortsHex: this.cssHexToNum(natClub.kit.shorts, 0x151922),
+          clubSockHex: this.cssHexToNum(natClub.kit.sock, 0xd61f38),
+          clubColorCss: natClub.kit.jersey,
+          accentHex: 0xffd147,
+          accentCss: '#ffd147',
+          league: 'International',
+          userName: this.profile.name,
+          bootHex: this.profile.bootColor,
+          durationSec: 8.2,
+        },
+      ],
+      'elite'
+    );
   }
 
   skipCutscene(): void {
@@ -871,27 +1032,96 @@ export class TrainingGame {
   }
 
   advanceNextSeason(): void {
-    startNextSeason(this.career, this.profile.name);
-    const phase = getAgePhaseInfo(this.career.age);
-    let declineNote = '';
-    if (this.career.age >= 32) {
+    startNextSeason(this.career, this.profile.name, this.getOvr());
+    const age = this.career.age;
+    const phase = getAgePhaseInfo(age);
+
+    // Random retirement OX check each season for older players
+    const retireChance = getRetirementChance(age);
+    if (retireChance > 0 && Math.random() < retireChance) {
+      const pct = Math.round(retireChance * 100);
+      this.showToast(
+        `만 ${age}세 은퇴 심사 결과: 은퇴(O) 확정 (${pct}% 확률) · 은퇴식을 진행합니다.`,
+        'info',
+        3.8
+      );
+      this.emitHud();
+      this.retireCareer();
+      return;
+    }
+
+    let changeNote = '';
+    const statKeys: Array<'speed' | 'dribble' | 'shooting' | 'control'> = [
+      'speed',
+      'dribble',
+      'shooting',
+      'control',
+    ];
+    const statLabels: Record<'speed' | 'dribble' | 'shooting' | 'control', string> = {
+      speed: 'SPD',
+      dribble: 'DRI',
+      shooting: 'SHO',
+      control: 'PAS',
+    };
+
+    if (age <= 25) {
+      // Natural season growth for young/developing players
+      const growthPoints = age <= 21 ? 2 + (Math.random() < 0.6 ? 1 : 0) : 1 + (Math.random() < 0.45 ? 1 : 0);
+      const deltas: Partial<Record<'speed' | 'dribble' | 'shooting' | 'control', number>> = {};
+      for (let i = 0; i < growthPoints; i++) {
+        const k = statKeys[Math.floor(Math.random() * statKeys.length)];
+        if (this.stats[k] < 99) {
+          this.stats[k] += 1;
+          deltas[k] = (deltas[k] ?? 0) + 1;
+        }
+      }
+      const parts = statKeys
+        .filter((k) => (deltas[k] ?? 0) > 0)
+        .map((k) => `${statLabels[k]} +${deltas[k]}`);
+      if (parts.length > 0) {
+        changeNote = ` · ${phase.label} 성장 (${parts.join(', ')})`;
+        saveStats(this.stats);
+        this.refreshMarketValue();
+        saveCareerState(this.career);
+      }
+    } else if (age >= 32) {
+      // Aging decline for veterans and older players
       const beforeSpd = this.stats.speed;
-      this.stats.speed = Math.max(50, this.stats.speed - 1);
-      if (this.career.age >= 34) {
+      const beforeDri = this.stats.dribble;
+      const beforeSho = this.stats.shooting;
+      const beforeCtl = this.stats.control;
+
+      const spdDrop = age >= 36 ? 2 : 1;
+      this.stats.speed = Math.max(50, this.stats.speed - spdDrop);
+      if (age >= 34) {
         this.stats.dribble = Math.max(50, this.stats.dribble - 1);
         this.stats.control = Math.max(50, this.stats.control - 1);
-        declineNote = ' · 노화 하락 (SPD/DRI/PAS -1)';
-      } else if (this.stats.speed < beforeSpd) {
-        declineNote = ' · 베테랑 에이징 (SPD -1)';
+      }
+      if (age >= 36) {
+        this.stats.shooting = Math.max(50, this.stats.shooting - 1);
+      }
+
+      const parts: string[] = [];
+      if (this.stats.speed < beforeSpd) parts.push(`SPD -${beforeSpd - this.stats.speed}`);
+      if (this.stats.dribble < beforeDri) parts.push(`DRI -${beforeDri - this.stats.dribble}`);
+      if (this.stats.shooting < beforeSho) parts.push(`SHO -${beforeSho - this.stats.shooting}`);
+      if (this.stats.control < beforeCtl) parts.push(`PAS -${beforeCtl - this.stats.control}`);
+
+      if (parts.length > 0) {
+        changeNote = ` · ${age >= 34 ? '노화 하락' : '베테랑 에이징'} (${parts.join(', ')})`;
       }
       saveStats(this.stats);
       this.refreshMarketValue();
       saveCareerState(this.career);
     }
+
+    const retireNote =
+      retireChance > 0 ? ` · 은퇴 심사 통과(X, 현역 연장)` : '';
+
     this.showToast(
-      `시즌 ${this.career.season} 개막! · ${this.career.age}세 (${phase.label})${declineNote}`,
+      `시즌 ${this.career.season} 개막! · ${age}세 (${phase.label})${changeNote}${retireNote}`,
       'good',
-      2.6
+      3.0
     );
     this.emitHud();
   }
@@ -1113,6 +1343,12 @@ export class TrainingGame {
   }
 
   startLeagueMatch(): void {
+    this.activeUclFixtureId = null;
+    this.activeIntlFixtureId = null;
+    if (isEuropeanUclLeague(this.career.league) && isUclMatchDue(this.career.ucl, this.career.round, this.career.totalRounds)) {
+      this.startUclMatch();
+      return;
+    }
     const next = getNextUserFixture(this.career);
     if (!next) {
       this.advanceNextSeason();
@@ -1126,6 +1362,74 @@ export class TrainingGame {
     this.profile = { ...this.profile, opponentClubId: next.oppClubId };
     saveProfile(this.profile);
     this.startMatch(true);
+  }
+
+  private activeUclFixtureId: string | null = null;
+  private activeIntlFixtureId: string | null = null;
+
+  startUcl(): void {
+    startUclCampaign(this.career);
+    this.emitHud();
+  }
+
+  startUclMatch(onBeforeFirstMatch?: (proceed: () => void) => void): void {
+    if (!isEuropeanUclLeague(this.career.league)) {
+      this.career.ucl = undefined;
+      this.emitHud();
+      return;
+    }
+    if (!this.career.ucl || this.career.ucl.completed || this.career.ucl.season !== this.career.season) {
+      startUclCampaign(this.career);
+    }
+    const ucl = this.career.ucl;
+    if (!ucl) {
+      this.emitHud();
+      return;
+    }
+    const fix = getNextUserUclFixture(ucl);
+    if (!fix) {
+      this.emitHud();
+      return;
+    }
+    const oppId = fix.homeId === ucl.userClubId ? fix.awayId : fix.homeId;
+    const isFirstUclMatch =
+      ucl.phase === 'league' && ucl.leagueRound === 1 && ucl.recentLogs.length === 0;
+    const launch = () => {
+      this.activeIntlFixtureId = null;
+      this.activeUclFixtureId = fix.id;
+      this.profile = { ...this.profile, opponentClubId: oppId };
+      saveProfile(this.profile);
+      this.startMatch(false);
+    };
+    if (isFirstUclMatch && onBeforeFirstMatch) {
+      onBeforeFirstMatch(launch);
+    } else {
+      launch();
+    }
+  }
+
+  startIntlMatch(): void {
+    const intl = this.career.international;
+    if (!intl || intl.completed || intl.season !== this.career.season) {
+      this.showToast('진행 중인 국가대표 대회가 없습니다.', 'warn', 2.0);
+      return;
+    }
+    if (intl.userCalledUp === false) {
+      this.showToast('이번 대회는 대표팀 미발탁 상태입니다. 시뮬레이션으로 진행하세요.', 'warn', 2.6);
+      return;
+    }
+    const fix = getNextUserIntlFixture(intl);
+    if (!fix) {
+      this.showToast('더 이상 남은 대표팀 경기가 없습니다.', 'info', 2.0);
+      return;
+    }
+    const oppCode = fix.homeCode === intl.userNationCode ? fix.awayCode : fix.homeCode;
+    const userClub = getOrCreateNationalTeamClub(intl.userNationCode);
+    const oppClub = getOrCreateNationalTeamClub(oppCode);
+    const phaseLabel = getIntlPhaseLabel(intl.phase, intl.groupRound);
+    this.activeUclFixtureId = null;
+    this.activeIntlFixtureId = fix.id;
+    this.startMatch(false, userClub.id, oppClub.id, `${intl.competitionName} · ${phaseLabel}`);
   }
 
   /** Picks a distinct sky/weather/turf mood per fixture so every match feels visually fresh! */
@@ -1176,14 +1480,20 @@ export class TrainingGame {
     return `${skyLabel}·${wLabel}`;
   }
 
-  startMatch(isLeague = false): void {
+  startMatch(
+    isLeague = false,
+    homeClubIdOverride?: string,
+    oppClubIdOverride?: string,
+    customLabel?: string
+  ): void {
     this.audio.unlock();
     this.setTrainingVisible(false);
     this.lastMatchSummary = null;
     const slotId = getSlotIdForPosition(this.profile.position);
-    const homeClub = getClubById(this.profile.clubId);
-    const oppClub =
-      this.profile.opponentClubId && this.profile.opponentClubId !== homeClub.id
+    const homeClub = getClubById(homeClubIdOverride ?? this.profile.clubId);
+    const oppClub = oppClubIdOverride
+      ? getClubById(oppClubIdOverride)
+      : this.profile.opponentClubId && this.profile.opponentClubId !== homeClub.id
         ? getClubById(this.profile.opponentClubId)
         : getDefaultRivalClub(homeClub.id);
     const squadRoleInfo = getSquadRoleInfo(this.career, this.getOvr());
@@ -1208,16 +1518,18 @@ export class TrainingGame {
     const stadiumLabel = getStadiumTierLabel(this.match.stadium.getTier());
     const subBanner = this.match.preMatchSimText ? ` · ${this.match.preMatchSimText}` : '';
     this.showToast(
-      isLeague
-        ? `${getLeagueDisplayName(this.career.league)} R${this.career.round} [${stadiumLabel} · ${atmoTag}]${subBanner}`
-        : `친선전 [${stadiumLabel} · ${atmoTag}] · ${homeClub.displayName} vs ${oppClub.displayName}`,
+      customLabel
+        ? `${customLabel} [${stadiumLabel} · ${atmoTag}] · ${homeClub.displayName} vs ${oppClub.displayName}`
+        : isLeague
+          ? `${getLeagueDisplayName(this.career.league)} R${this.career.round} [${stadiumLabel} · ${atmoTag}]${subBanner}`
+          : `친선전 [${stadiumLabel} · ${atmoTag}] · ${homeClub.displayName} vs ${oppClub.displayName}`,
       'good',
       3.8
     );
     this.emitHud();
   }
 
-  triggerCelebration(move: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point'): void {
+  triggerCelebration(move: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'mask_slide' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point'): void {
     if (!this.match.active || this.match.postGoalStage !== 'celebration') return;
     this.match.triggerCelebration(move);
     if (move === 'siuuu' || move === 'plane') {
@@ -1232,6 +1544,86 @@ export class TrainingGame {
     if (!this.match.active || this.match.postGoalStage === 'none') return;
     this.match.skipPostGoal(this.player, this.ball);
     this.emitHud();
+  }
+
+  private replayRecorder: MediaRecorder | null = null;
+  private replayChunks: Blob[] = [];
+
+  exportReplayVideo(): void {
+    if (!this.match.active || this.match.postGoalStage !== 'replay') {
+      this.showToast('리플레이 재생 중에만 저장할 수 있습니다.', 'warn', 1.8);
+      return;
+    }
+    if (this.match.replayExportActive) {
+      this.showToast('이미 리플레이 녹화 중입니다...', 'info', 1.4);
+      return;
+    }
+    const canvas = this.engine.renderer.domElement;
+    if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+      this.showToast('이 기기/브라우저에서는 영상 녹화를 지원하지 않습니다.', 'warn', 2.4);
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = canvas.captureStream(30);
+    } catch {
+      this.showToast('화면 캡처를 시작하지 못했습니다.', 'warn', 2.2);
+      return;
+    }
+    const mimeCandidates = [
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    let recorder: MediaRecorder;
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch {
+      this.showToast('영상 인코더를 시작하지 못했습니다.', 'warn', 2.2);
+      return;
+    }
+
+    this.replayChunks = [];
+    this.replayRecorder = recorder;
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        this.replayChunks.push(ev.data);
+      }
+    };
+    recorder.onstop = () => {
+      try {
+        const blob = new Blob(this.replayChunks, { type: mimeType || 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `bcalegend-goal-replay-${Date.now()}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        this.showToast('리플레이 영상 저장 완료! (1인칭 + 3인칭)', 'good', 2.6);
+      } catch {
+        this.showToast('영상 파일 저장에 실패했습니다.', 'warn', 2.2);
+      }
+      stream.getTracks().forEach((t) => t.stop());
+      this.replayRecorder = null;
+      this.replayChunks = [];
+    };
+
+    const started = this.match.startReplayExport(() => {
+      if (this.replayRecorder && this.replayRecorder.state !== 'inactive') {
+        this.replayRecorder.stop();
+      }
+    });
+    if (!started) {
+      stream.getTracks().forEach((t) => t.stop());
+      this.replayRecorder = null;
+      this.showToast('리플레이 클립이 너무 짧습니다.', 'warn', 1.8);
+      return;
+    }
+    recorder.start(200);
+    this.showToast('리플레이 녹화 중... (1인칭 → 3인칭 자동 전환)', 'info', 2.4);
   }
 
   callForPass(): void {
@@ -1352,6 +1744,8 @@ export class TrainingGame {
   }
 
   returnToMenu(): void {
+    this.activeUclFixtureId = null;
+    this.activeIntlFixtureId = null;
     this.match.stopMatch();
     this.audio.stopCrowdAmbience();
     this.setTrainingVisible(true);
@@ -1553,7 +1947,7 @@ export class TrainingGame {
         );
       } else {
         this.audio.playTackle(false);
-        this.showToast('태클 실패 (-0.16 평점)', 'warn', 0.95);
+        this.showToast('태클 실패 (-0.08 평점)', 'warn', 0.95);
       }
       return;
     }
@@ -1961,20 +2355,22 @@ export class TrainingGame {
 
     // 3D Cinematic Cutscene playback takes full camera priority!
     if (this.cutscene.isActive()) {
+      this.engine.setRenderMode('active');
       this.match.stadium.update(dt, elapsed);
       const done = this.cutscene.update(dt, this.engine.camera);
       this.cutsceneHudAccum += dt;
       if (done) {
         this.finishCutscenes();
-      } else if (this.cutsceneHudAccum >= 0.04) {
+      } else if (this.cutsceneHudAccum >= (this.engine.isMobileTouch ? 0.08 : 0.04)) {
         this.cutsceneHudAccum = 0;
         this.emitHud();
       }
       return;
     }
 
-    // Live sweeping showcase orbit behind menu overlay
+    // Live sweeping showcase orbit behind menu overlay (capped at 15 FPS by engine idle mode)
     if (this.phase === 'menu') {
+      this.engine.setRenderMode('idle');
       const cam = this.engine.camera;
       const angle = Math.sin(elapsed * 0.2) * 0.42;
       cam.position.set(Math.sin(angle) * 16, 4.2 + Math.sin(elapsed * 0.35) * 0.4, 8.5 + Math.cos(angle) * 4);
@@ -1986,6 +2382,7 @@ export class TrainingGame {
 
     // Slow camera drift while celebrating a goal so ball settles dynamically in the net!
     if (this.phase === 'goal' || this.phase === 'complete') {
+      this.engine.setRenderMode('idle');
       this.physics.step(dt, this.player, this.ball, this.goal, this.cones, this.stats.dribble);
       this.cones.update(dt, elapsed, -1);
       this.ball.syncVisuals(dt, false, false);
@@ -1993,9 +2390,12 @@ export class TrainingGame {
     }
 
     if (this.phase === 'paused') {
+      this.engine.setRenderMode('paused');
       this.input.sample(dt); // flush pending deltas
       return;
     }
+
+    this.engine.setRenderMode('active');
 
     // === PLAYING ===
     this.elapsedDrillSec += dt;
@@ -2294,6 +2694,177 @@ export class TrainingGame {
       }
 
       if (mOut.finished) {
+        if (this.activeIntlFixtureId && this.career.international) {
+          const intl = this.career.international;
+          const fix = intl.fixtures.find((f) => f.id === this.activeIntlFixtureId);
+          const isUserAway = Boolean(fix && fix.awayCode === intl.userNationCode);
+          const fixHomeGoals = isUserAway ? this.match.awayScore : this.match.homeScore;
+          const fixAwayGoals = isUserAway ? this.match.homeScore : this.match.awayScore;
+          const intlRes = recordUserIntlMatchResult(
+            intl,
+            this.activeIntlFixtureId,
+            fixHomeGoals,
+            fixAwayGoals,
+            this.match.userGoals,
+            this.match.userAssists
+          );
+          const wonTrophy = awardInternationalTrophyIfChampion(this.career);
+          const leagueFinished =
+            Boolean(this.career.pendingSeasonSummary) ||
+            this.career.round > this.career.totalRounds ||
+            this.career.seasonMatchesPlayed >= this.career.totalRounds;
+          if (intlRes.completed && leagueFinished) {
+            generateSeasonBallonDor(this.career, this.profile.name);
+            generateSeasonNxgn50(this.career, this.profile.name, this.getOvr());
+          }
+          saveCareerState(this.career);
+          this.activeIntlFixtureId = null;
+          const intlXp =
+            this.match.homeScore > this.match.awayScore
+              ? 90
+              : this.match.homeScore === this.match.awayScore
+                ? 50
+                : 25;
+          const rewardSp = wonTrophy ? (intl.competition === 'world_cup' ? 3 : 2) : 0;
+          this.lastMatchSummary = {
+            homeName: this.match.homeClub.displayName,
+            awayName: this.match.awayClub.displayName,
+            homeScore: this.match.homeScore,
+            awayScore: this.match.awayScore,
+            userGoals: this.match.userGoals,
+            rating: this.match.matchRating,
+            spEarned: rewardSp,
+            isLeague: false,
+            rank: 0,
+            seasonEnded: intlRes.completed,
+            wonTitle: wonTrophy,
+            leagueName: `${intl.competitionName} · ${intlRes.phaseLabel}${intlRes.penalties ? ' (PK)' : ''}`,
+          };
+          this.lastGoal = {
+            shotSpeedKmh: this.lastShotSpeedKmh,
+            shotDistanceM: 0,
+            elapsedSec: this.match.durationSec,
+            conesPassed: this.match.homeScore,
+            totalCones: this.match.awayScore,
+            conesKnocked: 0,
+            targetHit: null,
+            xpEarned: intlXp,
+            isCleanRun: this.match.homeScore > this.match.awayScore,
+          };
+          this.leveledUp = this.grantXp(intlXp, 0, false);
+          this.phase = 'complete';
+          this.audio.stopCrowdAmbience();
+          this.input.setLookEnabled(false);
+          this.showToast(
+            wonTrophy
+              ? `🏆 ${intl.competitionName} 우승! (${intlRes.userResultLabel})`
+              : `${intl.competitionName}: ${intlRes.userResultLabel}`,
+            wonTrophy ? 'good' : intl.phase === 'eliminated' ? 'warn' : 'info',
+            3.6
+          );
+          if (wonTrophy) {
+            this.playIntlTitle3DCutscene(
+              intl.competitionName,
+              intl.userNationCode,
+              intl.season,
+              intl.userGoals,
+              intl.userAssists
+            );
+          }
+          this.emitHud();
+          return;
+        }
+        if (this.activeUclFixtureId && this.career.ucl) {
+          const ucl = this.career.ucl;
+          const fix = ucl.fixtures.find((f) => f.id === this.activeUclFixtureId);
+          const isUserAway = Boolean(fix && fix.awayId === ucl.userClubId);
+          // `this.match` always puts the user club as homeClub/homeScore, so swap when UCL fixture lists user as away!
+          const fixHomeGoals = isUserAway ? this.match.awayScore : this.match.homeScore;
+          const fixAwayGoals = isUserAway ? this.match.homeScore : this.match.awayScore;
+          const uclRes = recordUserUclMatchResult(
+            ucl,
+            this.activeUclFixtureId,
+            fixHomeGoals,
+            fixAwayGoals,
+            this.match.userGoals,
+            this.match.userAssists
+          );
+          const wonTrophy = awardUclTrophyIfChampion(this.career);
+          saveCareerState(this.career);
+          const phaseLabel = getUclPhaseLabel(ucl.phase, ucl.leagueRound);
+          this.activeUclFixtureId = null;
+          const uclXp =
+            this.match.homeScore > this.match.awayScore
+              ? 85
+              : this.match.homeScore === this.match.awayScore
+                ? 48
+                : 24;
+          this.lastMatchSummary = {
+            homeName: this.match.homeClub.displayName,
+            awayName: this.match.awayClub.displayName,
+            homeScore: this.match.homeScore,
+            awayScore: this.match.awayScore,
+            userGoals: this.match.userGoals,
+            rating: this.match.matchRating,
+            spEarned: wonTrophy ? 2 : 0,
+            isLeague: false,
+            rank: ucl.userRank ?? 0,
+            seasonEnded: ucl.completed,
+            wonTitle: wonTrophy,
+            leagueName: `UEFA 챔스 · ${phaseLabel}${uclRes.penalties ? ' (PK)' : ''}`,
+          };
+          this.lastGoal = {
+            shotSpeedKmh: this.lastShotSpeedKmh,
+            shotDistanceM: 0,
+            elapsedSec: this.match.durationSec,
+            conesPassed: this.match.homeScore,
+            totalCones: this.match.awayScore,
+            conesKnocked: 0,
+            targetHit: null,
+            xpEarned: uclXp,
+            isCleanRun: this.match.homeScore > this.match.awayScore,
+          };
+          this.leveledUp = this.grantXp(uclXp, 0, false);
+          this.phase = 'complete';
+          this.audio.stopCrowdAmbience();
+          this.input.setLookEnabled(false);
+          this.showToast(
+            wonTrophy
+              ? '🏆 UEFA 챔피언스리그 우승! (+€500K, +2 SP)'
+              : ucl.phase === 'eliminated'
+                ? '챔피언스리그 탈락...'
+                : `챔스 경기 종료 → ${phaseLabel}`,
+            wonTrophy ? 'good' : ucl.phase === 'eliminated' ? 'warn' : 'info',
+            3.2
+          );
+          if (wonTrophy) {
+            const club = getClubById(this.career.clubId);
+            this.playCutsceneSequence(
+              [
+                {
+                  kind: 'title',
+                  kicker: 'UEFA CHAMPIONS LEAGUE WINNER',
+                  title: 'UEFA 챔피언스리그 우승',
+                  subtitle: `${club.displayName} · S${ucl.season} 유럽 정상 등극 · 대회 ${ucl.userGoals}골 ${ucl.userAssists}도움`,
+                  badge: `S${ucl.season} · UCL CHAMPION`,
+                  clubJerseyHex: this.cssHexToNum(club.kit.jersey, 0x0b53c1),
+                  clubShortsHex: this.cssHexToNum(club.kit.shorts, 0xf4f7f2),
+                  clubSockHex: this.cssHexToNum(club.kit.sock, 0x0b53c1),
+                  clubColorCss: club.kit.jersey,
+                  accentHex: 0xffd147,
+                  accentCss: '#ffd147',
+                  league: club.league,
+                  userName: this.profile.name,
+                  bootHex: this.profile.bootColor,
+                  durationSec: 8.0,
+                },
+              ],
+              'elite'
+            );
+          }
+          this.emitHud();
+          return;
+        }
         const hadRecoveryBuff = Boolean(this.career.recoveryBuffActive);
         const res = recordCareerMatch(
           this.career,
@@ -2415,9 +2986,15 @@ export class TrainingGame {
       }
     }
 
-    // Throttle HUD DOM updates to ~30Hz for silky performance
+    // Throttle HUD DOM updates: ~15Hz on mobile / low power, ~30Hz on desktop medium/high
+    const hudInterval =
+      this.engine.isMobileTouch ||
+      this.engine.getQualityTier() === 'ultra_low' ||
+      this.engine.getQualityTier() === 'low'
+        ? 0.066
+        : 0.032;
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.032) {
+    if (this.hudEmitAccum >= hudInterval) {
       this.hudEmitAccum = 0;
       this.emitHud(activeChargeMode !== null, chargeRatio, inputState.pointerLocked, activeChargeMode);
     }
@@ -2505,6 +3082,7 @@ export class TrainingGame {
       mouseSensitivity: this.input.getMouseSensitivity(),
       skyPreset: this.skyPreset,
       weatherPreset: this.weatherPreset,
+      graphicsQuality: this.engine.getQualityTier(),
       stats: { ...this.stats },
       profile: { ...this.profile },
       career: { ...this.career, table: { ...this.career.table }, recentResults: [...this.career.recentResults] },

@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import { buildUserAvatarRig, type UserAvatarRig } from './matchMode';
 
-export type CutsceneKind = 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire';
+export type CutsceneKind =
+  | 'transfer'
+  | 'title'
+  | 'golden_boot'
+  | 'assist_king'
+  | 'retire'
+  | 'ballon_dor'
+  | 'nxgn'
+  | 'intl_title';
 
 export interface CutsceneData {
   kind: CutsceneKind;
@@ -125,6 +133,70 @@ function buildPlaymakerPedestal(goldMat: THREE.Material, darkMat: THREE.Material
   return g;
 }
 
+function buildBallonDorPedestal(goldMat: THREE.Material, darkMat: THREE.Material, ringMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.88, 20), darkMat);
+  col.position.y = 0.44;
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.31, 0.14, 16), goldMat);
+  plinth.position.y = 0.94;
+  const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), goldMat);
+  rock.scale.set(1.15, 0.55, 1.05);
+  rock.position.y = 1.08;
+
+  const orbGroup = new THREE.Group();
+  orbGroup.position.set(0, 1.38, 0);
+  const sphere = new THREE.Mesh(new THREE.IcosahedronGeometry(0.26, 2), goldMat);
+  const seam = new THREE.Mesh(new THREE.TorusGeometry(0.265, 0.012, 6, 28), darkMat);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.02, 8, 32), ringMat);
+  halo.rotation.x = Math.PI * 0.45;
+  orbGroup.add(sphere, seam, halo);
+
+  g.add(col, plinth, rock, orbGroup);
+  g.userData.spinProp = orbGroup;
+  return g;
+}
+
+function buildNxgnPedestal(emeraldMat: THREE.Material, darkMat: THREE.Material, goldMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const col = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.34, 0.92, 6), darkMat);
+  col.position.y = 0.46;
+  const trim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.28, 0.06, 6), emeraldMat);
+  trim.position.y = 0.95;
+
+  const starGroup = new THREE.Group();
+  starGroup.position.set(0, 1.4, 0);
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), emeraldMat);
+  crystal.scale.set(0.85, 1.25, 0.85);
+  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.02, 8, 30), goldMat);
+  ring1.rotation.x = Math.PI * 0.35;
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.016, 8, 30), emeraldMat);
+  ring2.rotation.y = Math.PI * 0.4;
+  starGroup.add(crystal, ring1, ring2);
+
+  g.add(col, trim, starGroup);
+  g.userData.spinProp = starGroup;
+  return g;
+}
+
+function buildIntlGlobeCup(goldMat: THREE.Material, darkMat: THREE.Material, accentMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.12, 20), darkMat);
+  base.position.y = 0.06;
+  const band1 = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.2, 0.04, 20), accentMat);
+  band1.position.y = 0.14;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.15, 0.42, 16), goldMat);
+  stem.position.y = 0.36;
+  const flare = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.085, 0.18, 16), goldMat);
+  flare.position.y = 0.62;
+  const globe = new THREE.Mesh(new THREE.SphereGeometry(0.21, 18, 16), goldMat);
+  globe.position.y = 0.82;
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.018, 8, 24), accentMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.82;
+  g.add(base, band1, stem, flare, globe, ring);
+  return g;
+}
+
 /**
  * Real-time 3D Cinematic Cutscene engine running directly inside the active stadium!
  * Supports queued sequences (e.g., Title -> Golden Boot -> Assist King treble celebration).
@@ -143,8 +215,11 @@ export class CinematicCutscenePlayer {
   private spotBeam!: THREE.Mesh;
   private stageDisc!: THREE.Mesh;
   private trophyCup!: THREE.Group;
+  private intlCup!: THREE.Group;
   private bootPedestal!: THREE.Group;
   private playmakerPedestal!: THREE.Group;
+  private ballonDorPedestal!: THREE.Group;
+  private nxgnPedestal!: THREE.Group;
   private confetti!: THREE.InstancedMesh;
 
   private readonly goldMat = new THREE.MeshStandardMaterial({
@@ -165,6 +240,13 @@ export class CinematicCutscenePlayer {
     roughness: 0.25,
     emissive: 0x0b4f78,
     emissiveIntensity: 0.55,
+  });
+  private readonly emeraldGlowMat = new THREE.MeshStandardMaterial({
+    color: 0x34d399,
+    metalness: 0.75,
+    roughness: 0.2,
+    emissive: 0x065f46,
+    emissiveIntensity: 0.6,
   });
   private readonly spotMat = new THREE.MeshBasicMaterial({
     color: 0xffdd80,
@@ -230,6 +312,10 @@ export class CinematicCutscenePlayer {
     this.trophyCup.visible = false;
     this.group.add(this.trophyCup);
 
+    this.intlCup = buildIntlGlobeCup(this.goldMat, this.darkPedestalMat, this.emeraldGlowMat);
+    this.intlCup.visible = false;
+    this.group.add(this.intlCup);
+
     this.bootPedestal = buildGoldenBootPedestal(this.goldMat, this.darkPedestalMat, this.ringMat);
     this.bootPedestal.position.set(1.05, 0.12, 0.25);
     this.bootPedestal.visible = false;
@@ -239,6 +325,16 @@ export class CinematicCutscenePlayer {
     this.playmakerPedestal.position.set(1.05, 0.12, 0.25);
     this.playmakerPedestal.visible = false;
     this.group.add(this.playmakerPedestal);
+
+    this.ballonDorPedestal = buildBallonDorPedestal(this.goldMat, this.darkPedestalMat, this.ringMat);
+    this.ballonDorPedestal.position.set(1.05, 0.12, 0.22);
+    this.ballonDorPedestal.visible = false;
+    this.group.add(this.ballonDorPedestal);
+
+    this.nxgnPedestal = buildNxgnPedestal(this.emeraldGlowMat, this.darkPedestalMat, this.goldMat);
+    this.nxgnPedestal.position.set(1.05, 0.12, 0.22);
+    this.nxgnPedestal.visible = false;
+    this.group.add(this.nxgnPedestal);
 
     // Single-draw-call tumbling confetti shower!
     const geo = new THREE.PlaneGeometry(0.18, 0.095);
@@ -315,8 +411,11 @@ export class CinematicCutscenePlayer {
     this.spotMat.color.setHex(next.accentHex);
 
     this.trophyCup.visible = next.kind === 'title';
+    this.intlCup.visible = next.kind === 'intl_title';
     this.bootPedestal.visible = next.kind === 'golden_boot';
     this.playmakerPedestal.visible = next.kind === 'assist_king';
+    this.ballonDorPedestal.visible = next.kind === 'ballon_dor';
+    this.nxgnPedestal.visible = next.kind === 'nxgn';
 
     this.resetConfetti(next.accentHex, next.clubJerseyHex);
     this.group.visible = true;
@@ -399,6 +498,17 @@ export class CinematicCutscenePlayer {
       sp.rotation.x = Math.sin(t * 1.5) * 0.2;
       sp.position.y = 1.38 + Math.sin(t * 2.8) * 0.06;
     }
+    if (this.ballonDorPedestal.visible) {
+      const sp = this.ballonDorPedestal.userData.spinProp as THREE.Object3D;
+      sp.rotation.y = t * 1.25;
+      sp.position.y = 1.38 + Math.sin(t * 2.5) * 0.055;
+    }
+    if (this.nxgnPedestal.visible) {
+      const sp = this.nxgnPedestal.userData.spinProp as THREE.Object3D;
+      sp.rotation.y = t * 1.65;
+      sp.rotation.z = Math.sin(t * 1.8) * 0.14;
+      sp.position.y = 1.4 + Math.sin(t * 3.1) * 0.065;
+    }
 
     // Hero striker poses
     if (this.avatar) {
@@ -418,7 +528,7 @@ export class CinematicCutscenePlayer {
         const c = Math.max(0, Math.min(1, x));
         return c * c * (3 - 2 * c);
       };
-      if (kind === 'title') {
+      if (kind === 'title' || kind === 'intl_title') {
         const lift = smooth(t / 0.85);
         const bounce = Math.abs(Math.sin(t * 4.8)) * 0.055 * lift;
         av.body.position.y = bounce;
@@ -433,8 +543,31 @@ export class CinematicCutscenePlayer {
         av.leftShin.rotation.x = 0.08;
         av.rightShin.rotation.x = 0.08;
 
-        this.trophyCup.position.set(0, 1.88 * av.body.scale.y + bounce + lift * 0.14, 0.18);
-        this.trophyCup.rotation.y = Math.sin(t * 1.3) * 0.24;
+        const cupObj = kind === 'intl_title' ? this.intlCup : this.trophyCup;
+        cupObj.position.set(0, 1.88 * av.body.scale.y + bounce + lift * 0.14, 0.18);
+        cupObj.rotation.y = Math.sin(t * 1.3) * 0.24;
+      } else if (kind === 'ballon_dor') {
+        const ease = smooth(t / 0.75);
+        const sway = Math.sin(t * 1.9) * 0.06;
+        av.body.rotation.y = -0.24 + sway;
+        av.body.rotation.x = -0.05 * ease;
+        av.rightArm.rotation.set(-1.35 * ease, 0, 0.48 * ease);
+        av.rightFore.rotation.set(-0.35 * ease, 0, 0);
+        av.leftArm.rotation.set(-0.55 * ease, 0, -0.45 * ease);
+        av.leftFore.rotation.set(-0.62 * ease, 0, 0);
+        av.leftLeg.rotation.z = -0.08;
+        av.rightLeg.rotation.z = 0.08;
+      } else if (kind === 'nxgn') {
+        const ease = smooth(t / 0.7);
+        const pump = Math.sin(t * 4.2) * 0.09;
+        av.body.rotation.y = -0.2 + Math.sin(t * 1.4) * 0.08;
+        av.body.position.y = Math.abs(Math.sin(t * 3.8)) * 0.03 * ease;
+        av.leftArm.rotation.set(-2.15 * ease + pump, 0, -0.32 * ease);
+        av.rightArm.rotation.set(-0.78 * ease, 0, 0.52 * ease);
+        av.leftFore.rotation.set(-0.3 * ease, 0, 0);
+        av.rightFore.rotation.set(-0.48 * ease, 0, 0);
+        av.leftLeg.rotation.z = -0.09;
+        av.rightLeg.rotation.z = 0.09;
       } else if (kind === 'transfer') {
         const open = smooth(t / 0.9);
         const breath = Math.sin(t * 2.2) * 0.012;
@@ -494,13 +627,27 @@ export class CinematicCutscenePlayer {
       const height = p < 0.55 ? 1.55 + p * 0.9 : 2.05 + (p - 0.55) * 6.5;
       camera.position.set(Math.sin(angle) * dist, height, Math.cos(angle) * dist);
       camera.lookAt(0, p < 0.55 ? 1.3 : 1.9, 0);
-    } else if (kind === 'title') {
+    } else if (kind === 'title' || kind === 'intl_title') {
       // Dramatic 360° orbit looking slightly upward at the trophy lifted high!
       const angle = -0.5 + p * Math.PI * 1.85;
       const dist = 5.4 + Math.sin(p * Math.PI) * 1.4;
       const height = 1.65 + Math.sin(p * Math.PI) * 1.55;
       camera.position.set(Math.sin(angle) * dist, height, Math.cos(angle) * dist);
       camera.lookAt(0, 1.55, 0);
+    } else if (kind === 'ballon_dor') {
+      // Prestigious golden gala sweep orbiting player & Ballon d'Or sphere pedestal
+      const angle = -0.75 + p * 1.45;
+      const dist = 5.4 - Math.sin(p * Math.PI) * 1.1;
+      const height = 1.6 + Math.sin(p * Math.PI) * 0.55;
+      camera.position.set(0.45 + Math.sin(angle) * dist, height, Math.cos(angle) * dist);
+      camera.lookAt(0.45, 1.32, 0.1);
+    } else if (kind === 'nxgn') {
+      // Dynamic energetic low-angle push-in framing wonderkid & emerald star crystal
+      const angle = 0.65 - p * 1.25;
+      const dist = 5.7 - p * 1.35;
+      const height = 1.45 + p * 0.55;
+      camera.position.set(0.42 + Math.sin(angle) * dist, height, Math.cos(angle) * dist);
+      camera.lookAt(0.42, 1.3, 0.1);
     } else if (kind === 'retire') {
       // Sweeping nostalgic farewell crane pulling slowly back across the full stadium!
       const angle = -0.65 + p * 1.15;

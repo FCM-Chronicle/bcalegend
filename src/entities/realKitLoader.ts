@@ -42,7 +42,11 @@ function makeCanvasTexture(
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy =
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window)
+      ? 1
+      : 2;
   tex.needsUpdate = true;
   return tex;
 }

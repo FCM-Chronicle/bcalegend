@@ -1,5 +1,26 @@
 import { BALL, GOAL, MATCH_PITCH, PITCH } from '../core/constants';
 import {
+  getNextUserUclFixture,
+  getUclPhaseLabel,
+  isEuropeanUclLeague,
+  isUclMatchDue,
+} from '../core/ucl';
+import {
+  getIntlPhaseLabel,
+  getNationByCode,
+  getNextUserIntlFixture,
+  isUserCalledUpToNationalTeam,
+} from '../core/international';
+import {
+  advanceInternationalRound,
+  ensureAutoCampaigns,
+  generateSeasonBallonDor,
+  saveCareerState,
+  startInternationalCampaign,
+  STARTING_PLAYER_AGE,
+} from '../core/career';
+import type { BallonDorCandidate, NxgnEntry } from '../core/ballondor';
+import {
   BOOT_COLOR_OPTIONS,
   PLAYSTYLE_OPTIONS,
   POSITION_OPTIONS,
@@ -13,6 +34,7 @@ import { DRILLS } from '../data/drills';
 import { SKILL_MOVES } from '../systems/skillMoves';
 import {
   ALL_LEAGUES,
+  applyWorldPlayerAgingForSeason,
   getClubById,
   getClubsByLeague,
   getClubStarsLabel,
@@ -54,6 +76,11 @@ interface HudCallbacks {
   onStartDrill: (id: DrillId) => void;
   onStartMatch: () => void;
   onStartLeagueMatch: () => void;
+  onStartUcl: () => void;
+  onStartUclMatch: () => void;
+  onStartIntlMatch: () => void;
+  onPlayBallonDor3D: (winnerName: string, clubId: string, season: number, subtitle: string) => void;
+  onPlayNxgn3D: (name: string, clubId: string, season: number, rank: number, age: number, ovr: number) => void;
   onSetMatchPlayStyle: (style: MatchPlayStyle) => void;
   onStartSecondHalf: () => void;
   onQuickSim: () => void;
@@ -81,8 +108,19 @@ interface HudCallbacks {
   onSetMouseSensitivity: (sens: number) => void;
   onSetSkyPreset: (preset: 'day' | 'sunset' | 'night' | 'incursion') => void;
   onSetWeatherPreset: (preset: 'clear' | 'rain' | 'snow' | 'fog') => void;
-  onSetGraphicsQuality: (tier: 'low' | 'medium' | 'high') => void;
-  onDevPreviewCutscene: (kind: 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire' | 'treble') => void;
+  onSetGraphicsQuality: (tier: 'ultra_low' | 'low' | 'medium' | 'high') => void;
+  onDevPreviewCutscene: (
+    kind:
+      | 'transfer'
+      | 'title'
+      | 'golden_boot'
+      | 'assist_king'
+      | 'retire'
+      | 'treble'
+      | 'ballon_dor'
+      | 'nxgn'
+      | 'intl_title'
+  ) => void;
   onDevSetStadiumTier: (tier: 'low' | 'mid' | 'elite') => void;
   onDevBumpAge: (delta: number) => void;
   onRetire: () => void;
@@ -90,8 +128,9 @@ interface HudCallbacks {
   onTriggerRun: () => void;
   onLoftPass: () => void;
   onTackle: () => void;
-  onCelebrate: (move: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point') => void;
+  onCelebrate: (move: 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'mask_slide' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point') => void;
   onSkipPostGoal: () => void;
+  onExportReplay?: () => void;
   onSaveProfile: (profile: PlayerProfile) => void;
   onSelectDrill: (id: DrillId) => void;
   onResume: () => void;
@@ -206,6 +245,30 @@ export class GameHud {
   private msbHomeLabel!: HTMLElement;
   private selOppLeague!: HTMLSelectElement;
   private selOppClub!: HTMLSelectElement;
+  private callPassBtn!: HTMLElement;
+  private triggerRunBtn!: HTMLElement;
+  private recallBtn!: HTMLElement;
+  private touchRecallBtn!: HTMLElement;
+  private touchCallPassBtn!: HTMLElement;
+  private touchTriggerRunBtn!: HTMLElement;
+  private hintStrip!: HTMLElement;
+  private tackleBtn!: HTMLButtonElement | null;
+  private scoreboardKickers!: NodeListOf<Element>;
+  private skyChipBtns!: NodeListOf<HTMLButtonElement>;
+  private weatherChipBtns!: NodeListOf<HTMLButtonElement>;
+  private gfxChipBtns!: NodeListOf<HTMLButtonElement>;
+  private quickSkillChipBtns!: NodeListOf<HTMLButtonElement>;
+  private skillChipBtns!: NodeListOf<HTMLButtonElement>;
+  private isCoarseTouch = false;
+  private lastSkyPreset: string = '';
+  private lastWeatherPreset: string = '';
+  private lastGraphicsQuality: string = '';
+  private lastQuickSkillSync: string = '';
+  private lastHintText = '';
+  private lastShootMainText = '';
+  private lastShootSubText = '';
+  private lastKickerMode = '';
+  private lastRadarDrawAt = 0;
   private showTouchControls: boolean;
   private saveStatusMessage = '';
   private saveStatusTone: 'good' | 'warn' | 'info' = 'info';
@@ -281,9 +344,10 @@ export class GameHud {
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
     this.callbacks = callbacks;
+    this.isCoarseTouch =
+      window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
     this.showTouchControls =
-      window.matchMedia('(pointer: coarse)').matches ||
-      'ontouchstart' in window ||
+      this.isCoarseTouch ||
       (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
 
     document.body.classList.toggle('mobile-touch', this.showTouchControls);
@@ -381,6 +445,7 @@ export class GameHud {
             <button type="button" class="celeb-btn" data-celeb="camera"><kbd>9</kbd> 찰칵</button>
             <button type="button" class="celeb-btn" data-celeb="olise">올리세</button>
             <button type="button" class="celeb-btn" data-celeb="mask">디발라 마스크</button>
+            <button type="button" class="celeb-btn" data-celeb="mask_slide">마스크 슬라이딩</button>
             <button type="button" class="celeb-btn" data-celeb="ring">반지 키스</button>
             <button type="button" class="celeb-btn" data-celeb="calma">Calma</button>
             <button type="button" class="celeb-btn" data-celeb="shush">쉿 (조용히)</button>
@@ -399,6 +464,7 @@ export class GameHud {
             <small>0.52x 슬로우</small>
           </div>
           <div class="replay-goal-tag" id="replay-goal-tag"></div>
+          <button type="button" id="btn-export-replay" class="celeb-skip-btn" style="background:rgba(16,185,129,0.85);margin-right:8px;">영상 저장 (1·3인칭)</button>
           <button type="button" id="btn-skip-replay" class="celeb-skip-btn">건너뛰기 (Space / 클릭)</button>
         </div>
 
@@ -654,7 +720,18 @@ export class GameHud {
               <button type="button" class="btn-secondary btn-sm" data-dev-cs="golden_boot">${icon('award')}<span>득점왕 컷신</span></button>
               <button type="button" class="btn-secondary btn-sm" data-dev-cs="assist_king">${icon('target')}<span>도움왕 컷신</span></button>
               <button type="button" class="btn-secondary btn-sm" data-dev-cs="retire">${icon('logOut')}<span>은퇴식 컷신</span></button>
+              <button type="button" class="btn-secondary btn-sm" id="btn-dev-ballondor">${icon('trophy')}<span>발롱도르 2D</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="ballon_dor">${icon('trophy')}<span>발롱도르 3D</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="nxgn">${icon('award')}<span>NXGN 3D</span></button>
+              <button type="button" class="btn-secondary btn-sm" data-dev-cs="intl_title">${icon('crown')}<span>국대 우승 3D</span></button>
               <button type="button" class="btn-primary btn-sm" data-dev-cs="treble">${icon('crown')}<span>트레블 연속</span></button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <strong>국가대표 대회 테스트</strong>
+            <div class="dev-btn-row">
+              <button type="button" class="btn-secondary btn-sm" id="btn-dev-asian-cup">2028 아시안컵 시작</button>
+              <button type="button" class="btn-primary btn-sm" id="btn-dev-world-cup">2030 월드컵 시작</button>
             </div>
           </div>
           <div class="dev-section">
@@ -718,8 +795,9 @@ export class GameHud {
               <div class="sky-setting-row">
                 <span class="sky-label">그래픽 품질</span>
                 <div class="sky-chips" id="pause-graphics-chips">
-                  <button type="button" class="sky-chip" data-gfx="low">낮음</button>
-                  <button type="button" class="sky-chip active" data-gfx="medium">보통</button>
+                  <button type="button" class="sky-chip" data-gfx="ultra_low">초저전력 30</button>
+                  <button type="button" class="sky-chip" data-gfx="low">낮음 30</button>
+                  <button type="button" class="sky-chip" data-gfx="medium">보통</button>
                   <button type="button" class="sky-chip" data-gfx="high">높음</button>
                 </div>
               </div>
@@ -852,6 +930,20 @@ export class GameHud {
     this.msbHomeLabel = this.root.querySelector('#msb-home-label')!;
     this.selOppLeague = this.root.querySelector('#sel-opp-league')!;
     this.selOppClub = this.root.querySelector('#sel-opp-club')!;
+    this.callPassBtn = this.root.querySelector('#btn-call-pass')!;
+    this.triggerRunBtn = this.root.querySelector('#btn-trigger-run')!;
+    this.recallBtn = this.root.querySelector('#btn-recall')!;
+    this.touchRecallBtn = this.root.querySelector('#touch-recall')!;
+    this.touchCallPassBtn = this.root.querySelector('#touch-call-pass')!;
+    this.touchTriggerRunBtn = this.root.querySelector('#touch-trigger-run')!;
+    this.hintStrip = this.root.querySelector('#hint-strip')!;
+    this.tackleBtn = this.root.querySelector('#btn-tackle');
+    this.scoreboardKickers = this.root.querySelectorAll('.scoreboard .sb-kicker');
+    this.skyChipBtns = this.root.querySelectorAll<HTMLButtonElement>('#pause-sky-chips [data-sky], #dev-sky-chips [data-sky]');
+    this.weatherChipBtns = this.root.querySelectorAll<HTMLButtonElement>('#pause-weather-chips [data-weather], #dev-weather-chips [data-weather]');
+    this.gfxChipBtns = this.root.querySelectorAll<HTMLButtonElement>('#pause-graphics-chips [data-gfx]');
+    this.quickSkillChipBtns = this.root.querySelectorAll<HTMLButtonElement>('#pause-skill-chips [data-quick-skill]');
+    this.skillChipBtns = this.root.querySelectorAll<HTMLButtonElement>('.skill-chip');
 
     this.selOppLeague.innerHTML = ALL_LEAGUES.map(
       (lg) => `<option value="${lg}">${lg === 'K League 1' ? 'K리그 1' : lg}</option>`
@@ -868,6 +960,10 @@ export class GameHud {
     this.root.querySelector('#btn-skip-celeb')!.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       this.callbacks.onSkipPostGoal();
+    });
+    this.root.querySelector('#btn-export-replay')!.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      this.callbacks.onExportReplay?.();
     });
     this.root.querySelector('#btn-skip-replay')!.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
@@ -1043,7 +1139,7 @@ export class GameHud {
     });
     this.root.querySelectorAll<HTMLButtonElement>('#pause-graphics-chips [data-gfx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tier = btn.dataset.gfx as 'low' | 'medium' | 'high';
+        const tier = btn.dataset.gfx as 'ultra_low' | 'low' | 'medium' | 'high';
         this.callbacks.onSetGraphicsQuality(tier);
         this.root.querySelectorAll<HTMLButtonElement>('#pause-graphics-chips [data-gfx]').forEach((b) => {
           b.classList.toggle('active', b.dataset.gfx === tier);
@@ -1065,13 +1161,80 @@ export class GameHud {
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-dev-cs]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const kind = btn.dataset.devCs as 'transfer' | 'title' | 'golden_boot' | 'assist_king' | 'retire' | 'treble';
+        const kind = btn.dataset.devCs as
+          | 'transfer'
+          | 'title'
+          | 'golden_boot'
+          | 'assist_king'
+          | 'retire'
+          | 'treble'
+          | 'ballon_dor'
+          | 'nxgn'
+          | 'intl_title';
         this.devOverlay.classList.add('hidden');
         this.callbacks.onDevPreviewCutscene(kind);
       });
     });
     this.root.querySelector('#btn-dev-ovr88')?.addEventListener('click', () => {
       this.callbacks.onCheatOvr88();
+    });
+    this.root.querySelector('#btn-dev-ballondor')?.addEventListener('click', () => {
+      const snap = this.latestSnapshot;
+      if (!snap?.career) return;
+      if (!snap.career.ballonDorRanking?.length) {
+        generateSeasonBallonDor(snap.career, this.latestProfile?.name ?? 'STRIKER');
+      }
+      this.root.querySelector('#dev-overlay')?.classList.add('hidden');
+      if (snap.career.ballonDorRanking?.length) {
+        this.playBallonDorCeremony(
+          snap.career.ballonDorRanking,
+          snap.career.ballonDorSeason ?? snap.career.season
+        );
+      }
+    });
+    this.root.querySelector('#btn-dev-asian-cup')?.addEventListener('click', () => {
+      const snap = this.latestSnapshot;
+      if (!snap?.career) return;
+      this.callbacks.onCheatOvr88();
+      snap.career.season = 2; // 2028년 1월 AFC 아시안컵
+      snap.career.age = STARTING_PLAYER_AGE + 1;
+      applyWorldPlayerAgingForSeason(snap.career.season);
+      snap.career.globalSeasonSim = undefined;
+      snap.career.ballonDorRanking = undefined;
+      snap.career.ballonDorSeason = undefined;
+      snap.career.ballonDorCeremonyShownSeason = undefined;
+      snap.career.nxgnRanking = undefined;
+      snap.career.nxgnSeason = undefined;
+      snap.career.nxgnCeremonyShownSeason = undefined;
+      const pos = this.latestProfile?.position ?? 'ST';
+      const check = isUserCalledUpToNationalTeam(pos, Math.max(88, calcOvr(snap.stats)), 'KOR');
+      startInternationalCampaign(snap.career, { ...check, calledUp: true });
+      saveCareerState(snap.career);
+      this.root.querySelector('#dev-overlay')?.classList.add('hidden');
+      this.lastHubKey = '';
+      this.update(this.latestSnapshot ?? snap);
+    });
+    this.root.querySelector('#btn-dev-world-cup')?.addEventListener('click', () => {
+      const snap = this.latestSnapshot;
+      if (!snap?.career) return;
+      this.callbacks.onCheatOvr88();
+      snap.career.season = 4; // 2030년 1월 FIFA 월드컵
+      snap.career.age = STARTING_PLAYER_AGE + 3;
+      applyWorldPlayerAgingForSeason(snap.career.season);
+      snap.career.globalSeasonSim = undefined;
+      snap.career.ballonDorRanking = undefined;
+      snap.career.ballonDorSeason = undefined;
+      snap.career.ballonDorCeremonyShownSeason = undefined;
+      snap.career.nxgnRanking = undefined;
+      snap.career.nxgnSeason = undefined;
+      snap.career.nxgnCeremonyShownSeason = undefined;
+      const pos = this.latestProfile?.position ?? 'ST';
+      const check = isUserCalledUpToNationalTeam(pos, Math.max(88, calcOvr(snap.stats)), 'KOR');
+      startInternationalCampaign(snap.career, { ...check, calledUp: true });
+      saveCareerState(snap.career);
+      this.root.querySelector('#dev-overlay')?.classList.add('hidden');
+      this.lastHubKey = '';
+      this.update(this.latestSnapshot ?? snap);
     });
     this.root.querySelector('#btn-dev-age-plus')?.addEventListener('click', () => {
       this.callbacks.onDevBumpAge(1);
@@ -1904,6 +2067,68 @@ export class GameHud {
   }
 
   private lastHubKey = '';
+  private bdorCeremonyTimer: number | null = null;
+
+  /** Plays the Champions League intro video fullscreen before the user's first UCL match. */
+  playUclIntroVideo(onDone: () => void): void {
+    const existing = document.getElementById('ucl-intro-overlay');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'ucl-intro-overlay';
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:9999;background:#000;display:flex;align-items:center;justify-content:center;';
+
+    const video = document.createElement('video');
+    video.src = '/assets/ucl-intro.mp4';
+    video.playsInline = true;
+    video.autoplay = true;
+    video.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000;';
+
+    const skipBtn = document.createElement('button');
+    skipBtn.type = 'button';
+    skipBtn.textContent = '건너뛰기';
+    skipBtn.style.cssText =
+      'position:fixed;right:20px;bottom:20px;z-index:10000;padding:10px 18px;border:1px solid rgba(255,255,255,0.4);border-radius:999px;background:rgba(0,0,0,0.65);color:#fff;font-size:14px;font-weight:700;cursor:pointer;';
+
+    let finished = false;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+        e.preventDefault();
+        finish();
+      }
+    };
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('keydown', onKeyDown);
+      try {
+        video.pause();
+      } catch {
+        /* ignore */
+      }
+      overlay.remove();
+      onDone();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    skipBtn.addEventListener('click', finish);
+    video.addEventListener('ended', finish);
+    video.addEventListener('error', finish);
+
+    overlay.appendChild(video);
+    overlay.appendChild(skipBtn);
+    document.body.appendChild(overlay);
+
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Fallback if autoplay with sound is blocked: try muted
+        video.muted = true;
+        video.play().catch(finish);
+      });
+    }
+  }
 
   private setHubTab(tab: typeof this.activeHubTab): void {
     this.activeHubTab = tab;
@@ -1957,10 +2182,34 @@ export class GameHud {
           : ''
       }
       <div class="modal-actions row">
+        ${
+          s.career.ballonDorSeason === sum.season && s.career.ballonDorRanking?.length
+            ? `<button id="btn-season-bdor" class="btn-secondary" type="button">${icon('trophy')}<span>발롱도르 시상식</span></button>`
+            : ''
+        }
+        ${
+          s.career.nxgnSeason === sum.season && s.career.nxgnRanking?.length
+            ? `<button id="btn-season-nxgn" class="btn-secondary" type="button">${icon('award')}<span>NXGN 50</span></button>`
+            : ''
+        }
         <button id="btn-season-next" class="btn-primary" type="button">시즌 ${sum.season + 1} 개막</button>
         <button id="btn-season-transfer" class="btn-secondary" type="button">오프시즌 이적시장</button>
       </div>
     `;
+    el.querySelector('#btn-season-bdor')?.addEventListener('click', () => {
+      if (s.career.ballonDorRanking?.length) {
+        this.playBallonDorCeremony(s.career.ballonDorRanking, s.career.ballonDorSeason ?? sum.season);
+      }
+    });
+    el.querySelector('#btn-season-nxgn')?.addEventListener('click', () => {
+      if (s.career.nxgnRanking?.length) {
+        this.playNxgnCeremony(
+          s.career.nxgnRanking,
+          s.career.nxgnSeason ?? sum.season,
+          s.career.nxgnEligible
+        );
+      }
+    });
     el.querySelector('#btn-season-next')!.addEventListener('click', () => {
       this.seasonOverlay.classList.add('hidden');
       this.callbacks.onNextSeason();
@@ -1977,7 +2226,10 @@ export class GameHud {
     const c = s.career;
     const ovr = calcOvr(s.stats);
     const leagueName = getLeagueDisplayName(c.league);
-    const key = `${this.activeHubTab}|${this.seasonSubTab}|${this.selectedDrillId}|${this.selectedPlayStyle}|${c.trainingSessionsLeft ?? 2}|${s.profile.name}|${s.profile.number}|${s.profile.position}|${s.profile.clubId}|${s.profile.opponentClubId}|${s.profile.bootColor}|${c.league}|${c.season}|${c.age}|${c.round}|${c.sp}|${c.cashK}|${c.wageK}|${c.form}|${c.wins}|${c.draws}|${c.losses}|${c.marketValueM}|${c.trophies.length}|${c.recentResults.length}|${c.history.length}|${c.coachCampsUsed}|${c.extraTrainingsBought ?? 0}|${c.recoveryBuffActive ? 1 : 0}|${c.skillSessionsUsed ?? 0}|${(c.ownedItems ?? []).join(',')}|${c.rejectedClubIds.join(',')}|${c.counterOfferUsedSeason ?? 0}|${c.contractRenewedSeason ?? 0}|${(c.incomingOfferIds ?? []).join(',')}|${this.counterOfferLeague}|${this.counterOfferClubId}|${c.matchesPlayed}|${c.seasonGoals}|${c.careerGoals}|${ovr}|${s.stats.level}|${s.stats.dribble}|${s.stats.shooting}|${s.stats.speed}|${s.stats.control}|${s.stats.xp}|${s.stats.xpToNext}|${c.pendingSeasonSummary ? 1 : 0}`;
+    const intlKey = c.international
+      ? `${c.international.season}|${c.international.phase}|${c.international.groupRound}|${c.international.completed ? 1 : 0}|${c.international.userFinish ?? ''}`
+      : 'nointl';
+    const key = `${this.activeHubTab}|${this.seasonSubTab}|${this.selectedDrillId}|${this.selectedPlayStyle}|${c.trainingSessionsLeft ?? 2}|${s.profile.name}|${s.profile.number}|${s.profile.position}|${s.profile.clubId}|${s.profile.opponentClubId}|${s.profile.bootColor}|${c.league}|${c.season}|${c.age}|${c.round}|${c.sp}|${c.cashK}|${c.wageK}|${c.form}|${c.wins}|${c.draws}|${c.losses}|${c.marketValueM}|${c.trophies.length}|${c.recentResults.length}|${c.history.length}|${c.coachCampsUsed}|${c.extraTrainingsBought ?? 0}|${c.recoveryBuffActive ? 1 : 0}|${c.skillSessionsUsed ?? 0}|${(c.ownedItems ?? []).join(',')}|${c.rejectedClubIds.join(',')}|${c.counterOfferUsedSeason ?? 0}|${c.contractRenewedSeason ?? 0}|${(c.incomingOfferIds ?? []).join(',')}|${this.counterOfferLeague}|${this.counterOfferClubId}|${c.matchesPlayed}|${c.seasonGoals}|${c.careerGoals}|${ovr}|${s.stats.level}|${s.stats.dribble}|${s.stats.shooting}|${s.stats.speed}|${s.stats.control}|${s.stats.xp}|${s.stats.xpToNext}|${c.ucl ? `${c.ucl.phase}|${c.ucl.leagueRound}|${c.ucl.recentLogs.length}|${c.ucl.completed ? 1 : 0}` : 'noucl'}|${intlKey}|${c.ballonDorSeason ?? 0}|${c.ballonDorRanking?.length ?? 0}|${c.nxgnSeason ?? 0}|${c.nxgnRanking?.length ?? 0}|${c.pendingSeasonSummary ? 1 : 0}`;
     if (key === this.lastHubKey) return;
     this.lastHubKey = key;
 
@@ -2002,20 +2254,76 @@ export class GameHud {
 
     // 1. HOME PANEL
     if (this.activeHubTab === 'home') {
+      ensureAutoCampaigns(c, this.latestProfile?.position ?? 'ST', ovr);
       const homeBody = this.root.querySelector('#hub-home-body')!;
       let heroHtml = '';
       const roleInfo = getSquadRoleInfo(c, ovr);
-      if (nextFix) {
-        const opp = getClubById(nextFix.oppClubId);
+      const intlActive = c.international && c.international.season === c.season ? c.international : null;
+      const intlNextFix =
+        intlActive && !intlActive.completed && intlActive.userCalledUp !== false
+          ? getNextUserIntlFixture(intlActive)
+          : null;
+      const inEuropeanLeague = isEuropeanUclLeague(getClubById(c.clubId).league);
+      const uclDue =
+        !intlNextFix &&
+        inEuropeanLeague &&
+        isUclMatchDue(c.ucl, c.round, c.totalRounds);
+      const uclNextFix = uclDue && c.ucl ? getNextUserUclFixture(c.ucl) : null;
+
+      if (intlActive && intlNextFix) {
+        const oppCode =
+          intlNextFix.homeCode === intlActive.userNationCode
+            ? intlNextFix.awayCode
+            : intlNextFix.homeCode;
+        const userNation = getNationByCode(intlActive.userNationCode);
+        const oppNation = getNationByCode(oppCode);
+        const shortComp = intlActive.competition === 'world_cup' ? '월드컵' : '아시안컵';
+        const pLabel = getIntlPhaseLabel(intlActive.phase, intlActive.groupRound);
         heroHtml = `
           <div class="hub-hero-match">
             <div class="hub-hero-top">
               <div class="hub-hero-meta">
-                <span class="hub-badge-gold">${leagueName} · S${c.season} ${nextFix.round}/${c.totalRounds}R (${nextFix.isHome ? '홈' : '원정'})</span>
+                <span class="hub-badge-gold">${shortComp} ${pLabel}</span>
+                <span class="hub-badge-form">컨디션 ${c.form}</span>
+              </div>
+              <span class="drill-meta">${intlActive.userGoals}골 ${intlActive.userAssists}도움</span>
+            </div>
+            <div class="hub-hero-main">
+              <div class="hub-hero-teams">
+                <div class="ht-team">
+                  <span class="kit-dot lg" style="background:#d61f38"></span>
+                  <div><strong>${userNation.name}</strong><small>OVR ${userNation.ovr}</small></div>
+                </div>
+                <span class="ht-vs">VS</span>
+                <div class="ht-team right">
+                  <div><strong>${oppNation.name}</strong><small>OVR ${oppNation.ovr}</small></div>
+                  <span class="kit-dot lg" style="background:#1e6de6"></span>
+                </div>
+              </div>
+              <div class="hub-hero-actions">
+                <div class="play-style-toggle" role="group" aria-label="경기 진행 방식">
+                  <button type="button" class="pst-btn${this.selectedPlayStyle === 'full' ? ' active' : ''}" data-play-style="full">90분</button>
+                  <button type="button" class="pst-btn${this.selectedPlayStyle === 'highlights' ? ' active' : ''}" data-play-style="highlights">하이라이트</button>
+                </div>
+                <button id="btn-home-intl-play" class="btn-primary hub-hero-cta" type="button">경기 출전</button>
+                <button id="btn-home-intl-next" class="btn-secondary btn-sm" type="button">${icon('bolt')}<span>시뮬</span></button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (c.ucl && uclNextFix) {
+        const opp = getClubById(
+          uclNextFix.homeId === c.ucl.userClubId ? uclNextFix.awayId : uclNextFix.homeId
+        );
+        const phaseLabel = getUclPhaseLabel(c.ucl.phase, c.ucl.leagueRound);
+        heroHtml = `
+          <div class="hub-hero-match">
+            <div class="hub-hero-top">
+              <div class="hub-hero-meta">
+                <span class="hub-badge-gold">챔피언스리그 ${phaseLabel}</span>
                 <span class="squad-role-badge role-${roleInfo.role}">${roleInfo.label}${roleInfo.entryMinute > 0 ? ` · ${roleInfo.entryMinute}' 교체` : ''}</span>
                 <span class="hub-badge-form">컨디션 ${c.form}</span>
               </div>
-              <span class="drill-meta">${completedRounds}/${c.totalRounds}R 완료 (${progressPct}%)</span>
             </div>
             <div class="hub-hero-main">
               <div class="hub-hero-teams">
@@ -2034,7 +2342,41 @@ export class GameHud {
                   <button type="button" class="pst-btn${this.selectedPlayStyle === 'full' ? ' active' : ''}" data-play-style="full">90분</button>
                   <button type="button" class="pst-btn${this.selectedPlayStyle === 'highlights' ? ' active' : ''}" data-play-style="highlights">하이라이트</button>
                 </div>
-                <button id="btn-hub-league-go" class="btn-primary hub-hero-cta" type="button">${leagueName} 경기 출전</button>
+                <button id="btn-home-ucl-play" class="btn-primary hub-hero-cta" type="button">경기 출전</button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (nextFix) {
+        const opp = getClubById(nextFix.oppClubId);
+        heroHtml = `
+          <div class="hub-hero-match">
+            <div class="hub-hero-top">
+              <div class="hub-hero-meta">
+                <span class="hub-badge-gold">${leagueName} ${nextFix.round}R (${nextFix.isHome ? '홈' : '원정'})</span>
+                <span class="squad-role-badge role-${roleInfo.role}">${roleInfo.label}${roleInfo.entryMinute > 0 ? ` · ${roleInfo.entryMinute}' 교체` : ''}</span>
+                <span class="hub-badge-form">컨디션 ${c.form}</span>
+              </div>
+              <span class="drill-meta">${completedRounds}/${c.totalRounds}R</span>
+            </div>
+            <div class="hub-hero-main">
+              <div class="hub-hero-teams">
+                <div class="ht-team">
+                  <span class="kit-dot lg" style="background:${homeClub.kit.jersey}"></span>
+                  <div><strong>${homeClub.displayName}</strong><small>OVR ${homeClub.ovr}</small></div>
+                </div>
+                <span class="ht-vs">VS</span>
+                <div class="ht-team right">
+                  <div><strong>${opp.displayName}</strong><small>OVR ${opp.ovr}</small></div>
+                  <span class="kit-dot lg" style="background:${opp.kit.jersey}"></span>
+                </div>
+              </div>
+              <div class="hub-hero-actions">
+                <div class="play-style-toggle" role="group" aria-label="경기 진행 방식">
+                  <button type="button" class="pst-btn${this.selectedPlayStyle === 'full' ? ' active' : ''}" data-play-style="full">90분</button>
+                  <button type="button" class="pst-btn${this.selectedPlayStyle === 'highlights' ? ' active' : ''}" data-play-style="highlights">하이라이트</button>
+                </div>
+                <button id="btn-hub-league-go" class="btn-primary hub-hero-cta" type="button">경기 출전</button>
                 <button id="btn-hub-quick-sim" class="btn-secondary btn-sm" type="button" title="빠른 시뮬은 XP와 시즌 우승 SP 보상이 적습니다">${icon('bolt')}<span>빠른 시뮬</span></button>
               </div>
             </div>
@@ -2078,8 +2420,13 @@ export class GameHud {
             .join('')
         : `<div class="empty-note">아직 경기 기록이 없습니다. 첫 리그 경기에 출전해 보세요.</div>`;
 
+      const uclCardHtml = '';
+      const intlCardHtml = '';
+
       homeBody.innerHTML = `
         ${heroHtml}
+        ${uclCardHtml}
+        ${intlCardHtml}
         <div class="kpi-strip">
           <div class="kpi-card"><span>리그 순위</span><strong>${rank > 0 ? `${rank}위` : '-'}</strong></div>
           <div class="kpi-card"><span>시즌 / 통산</span><strong>${c.seasonGoals} / ${c.careerGoals}골</strong></div>
@@ -2108,6 +2455,48 @@ export class GameHud {
       });
       homeBody.querySelector('#btn-hub-next-season')?.addEventListener('click', () => {
         this.callbacks.onNextSeason();
+      });
+      homeBody.querySelector('#btn-home-ucl-play')?.addEventListener('click', () => {
+        this.callbacks.onStartUclMatch();
+      });
+      homeBody.querySelector('#btn-home-intl-play')?.addEventListener('click', () => {
+        this.callbacks.onStartIntlMatch();
+      });
+      homeBody.querySelector('#btn-home-intl-next')?.addEventListener('click', () => {
+        const res = advanceInternationalRound(
+          c,
+          this.latestProfile?.name ?? 'STRIKER',
+          calcOvr(s.stats)
+        );
+        this.lastHubKey = '';
+        if (res?.ballonDorGenerated && c.ballonDorRanking?.length) {
+          const showNxgnAfter = () => {
+            if (
+              res.nxgnGenerated &&
+              c.nxgnRanking?.length &&
+              c.nxgnCeremonyShownSeason !== c.season
+            ) {
+              c.nxgnCeremonyShownSeason = c.season;
+              saveCareerState(c);
+              this.playNxgnCeremony(c.nxgnRanking, c.nxgnSeason ?? c.season, c.nxgnEligible);
+            }
+          };
+          c.ballonDorCeremonyShownSeason = c.season;
+          saveCareerState(c);
+          this.update(s);
+          this.playBallonDorCeremony(
+            c.ballonDorRanking,
+            c.ballonDorSeason ?? c.season,
+            showNxgnAfter
+          );
+        } else if (res?.nxgnGenerated && c.nxgnRanking?.length) {
+          c.nxgnCeremonyShownSeason = c.season;
+          saveCareerState(c);
+          this.update(s);
+          this.playNxgnCeremony(c.nxgnRanking, c.nxgnSeason ?? c.season, c.nxgnEligible);
+        } else {
+          this.update(s);
+        }
       });
     }
 
@@ -2753,6 +3142,45 @@ export class GameHud {
       this.lastHubKey = '';
     }
 
+    // Auto-launch Ballon d'Or & NXGN ceremonies once per season after any 3D award cutscenes finish
+    const pendingSum = s.career.pendingSeasonSummary;
+    const anyAwardOverlayOpen =
+      Boolean(this.root.querySelector('#bdor-ceremony-overlay')) ||
+      Boolean(this.root.querySelector('#nxgn-ceremony-overlay'));
+    if (pendingSum && !anyAwardOverlayOpen) {
+      if (
+        s.career.ballonDorSeason === pendingSum.season &&
+        s.career.ballonDorRanking?.length &&
+        s.career.ballonDorCeremonyShownSeason !== pendingSum.season
+      ) {
+        s.career.ballonDorCeremonyShownSeason = pendingSum.season;
+        saveCareerState(s.career);
+        this.playBallonDorCeremony(s.career.ballonDorRanking, pendingSum.season, () => {
+          if (
+            s.career.nxgnSeason === pendingSum.season &&
+            s.career.nxgnRanking?.length &&
+            s.career.nxgnCeremonyShownSeason !== pendingSum.season
+          ) {
+            s.career.nxgnCeremonyShownSeason = pendingSum.season;
+            saveCareerState(s.career);
+            this.playNxgnCeremony(
+              s.career.nxgnRanking,
+              pendingSum.season,
+              s.career.nxgnEligible
+            );
+          }
+        });
+      } else if (
+        s.career.nxgnSeason === pendingSum.season &&
+        s.career.nxgnRanking?.length &&
+        s.career.nxgnCeremonyShownSeason !== pendingSum.season
+      ) {
+        s.career.nxgnCeremonyShownSeason = pendingSum.season;
+        saveCareerState(s.career);
+        this.playNxgnCeremony(s.career.nxgnRanking, pendingSum.season, s.career.nxgnEligible);
+      }
+    }
+
     // Phase visibility transitions
     if (s.phase !== this.lastPhase) {
       this.lastPhase = s.phase;
@@ -2827,49 +3255,59 @@ export class GameHud {
       this.pauseSensVal.textContent = sensText;
       this.pauseSensSlider.value = String(s.mouseSensitivity);
     }
-    this.root.querySelectorAll<HTMLButtonElement>('#pause-sky-chips [data-sky], #dev-sky-chips [data-sky]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.sky === s.skyPreset);
-    });
-    this.root.querySelectorAll<HTMLButtonElement>('#pause-weather-chips [data-weather], #dev-weather-chips [data-weather]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.weather === s.weatherPreset);
-    });
-    this.root.querySelectorAll<HTMLButtonElement>('#pause-skill-chips [data-quick-skill]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.quickSkill === this.selectedQuickSkillId);
-    });
+    if (this.lastSkyPreset !== s.skyPreset) {
+      this.lastSkyPreset = s.skyPreset;
+      this.skyChipBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.sky === s.skyPreset);
+      });
+    }
+    if (this.lastWeatherPreset !== s.weatherPreset) {
+      this.lastWeatherPreset = s.weatherPreset;
+      this.weatherChipBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.weather === s.weatherPreset);
+      });
+    }
+    if (this.lastGraphicsQuality !== s.graphicsQuality) {
+      this.lastGraphicsQuality = s.graphicsQuality;
+      this.gfxChipBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.gfx === s.graphicsQuality);
+      });
+    }
+    if (this.lastQuickSkillSync !== this.selectedQuickSkillId) {
+      this.lastQuickSkillSync = this.selectedQuickSkillId;
+      this.quickSkillChipBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.quickSkill === this.selectedQuickSkillId);
+      });
+    }
 
     // Show non-blocking pointer-lock guide only on desktop gameplay when not locked
-    const isCoarseTouch =
-      window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
     this.pointerLockPill.classList.toggle(
       'hidden',
-      !(s.phase === 'playing' && !s.pointerLocked && !isCoarseTouch && !this.showTouchControls)
+      !(s.phase === 'playing' && !s.pointerLocked && !this.isCoarseTouch && !this.showTouchControls)
     );
 
     // Scoreboard & match/training-specific button visibility (NO ball recall in 11:11 Match!)
-    const callPassBtn = this.root.querySelector('#btn-call-pass') as HTMLElement;
-    const triggerRunBtn = this.root.querySelector('#btn-trigger-run') as HTMLElement;
-    const recallBtn = this.root.querySelector('#btn-recall') as HTMLElement;
-    const touchRecallBtn = this.root.querySelector('#touch-recall') as HTMLElement;
-    const touchCallPassBtn = this.root.querySelector('#touch-call-pass') as HTMLElement;
-    const touchTriggerRunBtn = this.root.querySelector('#touch-trigger-run') as HTMLElement;
-    const hintStrip = this.root.querySelector('#hint-strip') as HTMLElement;
     const ms = s.matchState;
     this.playHud.classList.toggle('is-match', Boolean(ms));
 
-    callPassBtn.classList.toggle('hidden', !ms);
-    triggerRunBtn.classList.toggle('hidden', !ms);
-    touchCallPassBtn.classList.toggle('hidden', !ms);
-    touchTriggerRunBtn.classList.toggle('hidden', !ms);
-    recallBtn.classList.toggle('hidden', Boolean(ms));
-    touchRecallBtn.classList.toggle('hidden', Boolean(ms));
+    this.callPassBtn.classList.toggle('hidden', !ms);
+    this.triggerRunBtn.classList.toggle('hidden', !ms);
+    this.touchCallPassBtn.classList.toggle('hidden', !ms);
+    this.touchTriggerRunBtn.classList.toggle('hidden', !ms);
+    this.recallBtn.classList.toggle('hidden', Boolean(ms));
+    this.touchRecallBtn.classList.toggle('hidden', Boolean(ms));
 
-    const kickers = this.root.querySelectorAll('.scoreboard .sb-kicker');
+    const kickers = this.scoreboardKickers;
     if (ms) {
-      const roleTag = ms.squadRole === 'bench' ? '후보' : ms.squadRole === 'rotation' ? '로테' : '선발';
-      if (kickers[0]) kickers[0].textContent = `경기 · ${roleTag}`;
-      if (kickers[1]) kickers[1].textContent = '시간';
-      if (kickers[2]) kickers[2].textContent = '구단';
-      if (kickers[3]) kickers[3].textContent = '포지션';
+      const kickerMode = `m:${ms.squadRole}`;
+      if (this.lastKickerMode !== kickerMode) {
+        this.lastKickerMode = kickerMode;
+        const roleTag = ms.squadRole === 'bench' ? '후보' : ms.squadRole === 'rotation' ? '로테' : '선발';
+        if (kickers[0]) kickers[0].textContent = `경기 · ${roleTag}`;
+        if (kickers[1]) kickers[1].textContent = '시간';
+        if (kickers[2]) kickers[2].textContent = '구단';
+        if (kickers[3]) kickers[3].textContent = '포지션';
+      }
       const drillHtml = `<span class="kit-dot sm" style="background:${ms.homeColor}"></span> ${this.escapeHtml(ms.homeShort)} ${ms.homeScore} : ${ms.awayScore} ${this.escapeHtml(ms.awayShort)} <span class="kit-dot sm" style="background:${ms.awayColor}"></span>`;
       if (drillHtml !== this.lastDrillNameHtml) {
         this.lastDrillNameHtml = drillHtml;
@@ -2878,12 +3316,20 @@ export class GameHud {
       this.hudTimer.textContent = ms.clockDisplay;
       this.hudCones.textContent = ms.playStyle === 'highlights' ? `${ms.highlightIndex + 1}/${ms.highlightTotal}` : ms.homeShort;
       this.hudGoals.textContent = `#${s.profile.number} ${s.profile.position}`;
-      hintStrip.textContent = "WASD 이동 · Shift 질주 · G/B 등지기 · 마우스(좌클릭 패스/슛 · 우클릭 공중패스) · Q/E 감아차기 · V 태클 · F 패스요청 · Z 치달 · X 헛다리 · 1-5 개인기";
+      const nextHint = "WASD 이동 · Shift 질주 · G/B 등지기 · 마우스(좌클릭 패스/슛 · 우클릭 공중패스) · Q/E 감아차기 · V 태클 · F 패스요청 · Z 치달 · X 헛다리 · 1-5 개인기";
+      if (this.lastHintText !== nextHint) {
+        this.lastHintText = nextHint;
+        this.hintStrip.textContent = nextHint;
+      }
     } else {
-      if (kickers[0]) kickers[0].textContent = '훈련';
-      if (kickers[1]) kickers[1].textContent = s.timeLimitSec > 0 ? '남은 시간' : '시간';
-      if (kickers[2]) kickers[2].textContent = s.drill.mode === 'pass' ? '패스' : s.attemptsLeft >= 0 ? '기회' : '콘';
-      if (kickers[3]) kickers[3].textContent = '득점';
+      const kickerMode = `t:${s.timeLimitSec > 0 ? 1 : 0}:${s.drill.mode}:${s.attemptsLeft >= 0 ? 1 : 0}`;
+      if (this.lastKickerMode !== kickerMode) {
+        this.lastKickerMode = kickerMode;
+        if (kickers[0]) kickers[0].textContent = '훈련';
+        if (kickers[1]) kickers[1].textContent = s.timeLimitSec > 0 ? '남은 시간' : '시간';
+        if (kickers[2]) kickers[2].textContent = s.drill.mode === 'pass' ? '패스' : s.attemptsLeft >= 0 ? '기회' : '콘';
+        if (kickers[3]) kickers[3].textContent = '득점';
+      }
       this.hudDrillName.textContent = s.drill.shortName;
       if (s.timeLimitSec > 0) {
         const rem = Math.max(0, s.timeLimitSec - s.elapsedSec);
@@ -2900,7 +3346,11 @@ export class GameHud {
           ? `${s.attemptsLeft}/${s.maxAttempts}`
           : `${s.conesKnocked} 충돌`;
       this.hudGoals.textContent = s.targetGoals > 0 ? `${s.goalsInSet}/${s.targetGoals}` : `${s.goalsInSet}`;
-      hintStrip.textContent = "WASD 이동 · Shift 질주 · 마우스 시점(좌클릭 패스/슛 · 우클릭 홀드 공중패스) · Q/E 감아차기 · V 태클 · Z 치달 · X 헛다리 · 1-5 개인기 · R 공";
+      const nextHint = "WASD 이동 · Shift 질주 · 마우스 시점(좌클릭 패스/슛 · 우클릭 홀드 공중패스) · Q/E 감아차기 · V 태클 · Z 치달 · X 헛다리 · 1-5 개인기 · R 공";
+      if (this.lastHintText !== nextHint) {
+        this.lastHintText = nextHint;
+        this.hintStrip.textContent = nextHint;
+      }
     }
     this.hudOvr.textContent = `${homeClub.displayName} · ${s.profile.name} · OVR ${ovr}`;
 
@@ -3108,7 +3558,7 @@ export class GameHud {
     // Ball possession tunnel-vision vignette (realistic narrowed vision while holding the ball!)
     const inActivePlay = s.phase === 'playing' && (!ms || ms.postGoalStage === 'none');
     const userHasBallNow = inActivePlay && (ms ? ms.possession === 'user' : s.hasBall);
-    const underPressureNow = userHasBallNow && Boolean(ms && ms.threatDist < 3.0);
+    const underPressureNow = userHasBallNow && Boolean(ms && ms.threatDist < 3.5);
     this.possessionVignette.classList.toggle('active', userHasBallNow);
     this.possessionVignette.classList.toggle('pressure', underPressureNow);
     this.possessionVignette.classList.toggle('charging', userHasBallNow && s.isCharging);
@@ -3133,18 +3583,22 @@ export class GameHud {
       this.touchShootRing.classList.toggle('max', ratio > 0.9);
     }
     if (!this.isSwipingShoot && this.touchShootMain && this.touchShootSub) {
+      let nextMain = '슛 / 패스';
+      let nextSub = '▲ 공중 · ◀ 감차 ▶';
       if (isDefending) {
-        this.touchShootMain.textContent = '태클';
-        this.touchShootSub.textContent = '수비';
+        nextMain = '태클';
+        nextSub = '수비';
       } else if (isTeammatePoss) {
-        this.touchShootMain.textContent = '패스 요청';
-        this.touchShootSub.textContent = '▼ 침투';
-      } else if (userHasBallNow) {
-        this.touchShootMain.textContent = '슛 / 패스';
-        this.touchShootSub.textContent = '▲ 공중 · ◀ 감차 ▶';
-      } else {
-        this.touchShootMain.textContent = '슛 / 패스';
-        this.touchShootSub.textContent = '▲ 공중 · ◀ 감차 ▶';
+        nextMain = '패스 요청';
+        nextSub = '▼ 침투';
+      }
+      if (this.lastShootMainText !== nextMain) {
+        this.lastShootMainText = nextMain;
+        this.touchShootMain.textContent = nextMain;
+      }
+      if (this.lastShootSubText !== nextSub) {
+        this.lastShootSubText = nextSub;
+        this.touchShootSub.textContent = nextSub;
       }
     }
 
@@ -3158,10 +3612,13 @@ export class GameHud {
     this.crosshair.classList.toggle('charging', s.isCharging);
 
     // Tackle button cooldown state
-    const tackleBtn = this.root.querySelector('#btn-tackle') as HTMLButtonElement | null;
-    if (tackleBtn) {
-      tackleBtn.classList.toggle('cooling', s.tackleCooldownRatio > 0.05);
-      tackleBtn.textContent = s.tackleCooldownRatio > 0.05 ? '태클..' : '태클 V';
+    if (this.tackleBtn) {
+      const cooling = s.tackleCooldownRatio > 0.05;
+      this.tackleBtn.classList.toggle('cooling', cooling);
+      const nextTackleText = cooling ? '태클..' : '태클 V';
+      if (this.tackleBtn.textContent !== nextTackleText) {
+        this.tackleBtn.textContent = nextTackleText;
+      }
     }
 
     // Shot / Loft Pass charge meter (shows Q/E curve cue + distinct cyan LOFT mode!)
@@ -3193,8 +3650,8 @@ export class GameHud {
         ? `${Math.round(s.speedBoostRatio * 100)}%`
         : `${Math.round(s.stamina * 100)}%`;
 
-    // Skill bar active & cooldown state (listeners are bound once in renderShell!)
-    this.root.querySelectorAll<HTMLButtonElement>('.skill-chip').forEach((btn) => {
+    // Skill bar active & cooldown state (cached node list, listeners bound once in renderShell!)
+    this.skillChipBtns.forEach((btn) => {
       const id = btn.dataset.skillId;
       btn.classList.toggle('active', s.activeSkillId === id || (id === 'knock_on' && s.speedBoostRatio > 0));
       btn.classList.toggle('quick-selected', id === this.selectedQuickSkillId && s.activeSkillId !== id);
@@ -3228,8 +3685,13 @@ export class GameHud {
       this.toastEl.className = 'toast hidden';
     }
 
-    // Mini 2D radar
-    this.drawRadar(s);
+    // Mini 2D radar (throttled to ~10-12Hz on mobile to cut 2D canvas redraw heat)
+    const radarNow = performance.now();
+    const minRadarInterval = this.isCoarseTouch || s.graphicsQuality === 'ultra_low' || s.graphicsQuality === 'low' ? 85 : 45;
+    if (radarNow - this.lastRadarDrawAt >= minRadarInterval) {
+      this.lastRadarDrawAt = radarNow;
+      this.drawRadar(s);
+    }
   }
 
   private drawRadar(s: HudSnapshot): void {
@@ -3458,9 +3920,15 @@ export class GameHud {
     `;
 
     const ms = s.lastMatchSummary;
+    const isUclMatch = Boolean(ms && !ms.isLeague && ms.leagueName?.startsWith('UEFA 챔스'));
+    const isIntlMatch = Boolean(
+      ms &&
+        !ms.isLeague &&
+        (ms.leagueName?.startsWith('AFC 아시안컵') || ms.leagueName?.startsWith('FIFA 월드컵'))
+    );
     const failedReason = s.drillFailedReason;
     const kicker = ms
-      ? ms.isLeague
+      ? ms.isLeague || isUclMatch || isIntlMatch
         ? `경기 종료 · ${ms.leagueName ?? getLeagueDisplayName(s.career.league)}`
         : '경기 종료 · 친선전'
       : failedReason
@@ -3480,7 +3948,7 @@ export class GameHud {
     const subText = ms
       ? ms.wonTitle
         ? `${ms.leagueName ?? getLeagueDisplayName(s.career.league)} 우승 · 내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText}${matchPerf}`
-        : `내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText} · ${ms.isLeague ? `현재 ${ms.rank}위` : '친선전 완료'}${matchPerf}`
+        : `내 득점 ${ms.userGoals}골 · 평점 ${ms.rating.toFixed(1)} · +${ms.spEarned} SP${wageText} · ${ms.isLeague ? `현재 ${ms.rank}위` : isUclMatch ? (ms.rank > 0 ? `챔스 ${ms.rank}위/36` : ms.leagueName ?? 'UEFA 챔스') : isIntlMatch ? (ms.leagueName ?? '국가대표 대회') : '친선전 완료'}${matchPerf}`
       : failedReason
         ? `목표 달성 실패 (${s.goalsInSet}/${s.targetGoals}) · 부분 보상 +${g.xpEarned} XP`
         : s.drill.mode === 'pass'
@@ -3523,5 +3991,300 @@ export class GameHud {
       ms ? this.callbacks.onStartMatch() : this.callbacks.onStartDrill(s.drill.id)
     );
     el.querySelector('#btn-complete-menu')!.addEventListener('click', () => this.callbacks.onMenu());
+  }
+
+  private playBallonDorCeremony(
+    ranking: BallonDorCandidate[],
+    season: number,
+    onClose?: () => void
+  ): void {
+    if (!ranking.length) return;
+    if (this.bdorCeremonyTimer !== null) {
+      window.clearTimeout(this.bdorCeremonyTimer);
+      this.bdorCeremonyTimer = null;
+    }
+    this.root.querySelector('#bdor-ceremony-overlay')?.remove();
+
+    const ordered = [...ranking].sort((a, b) => b.rank - a.rank); // 30 -> 1
+    let idx = 0;
+    let revealed = false;
+    let showingFullList = false;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'bdor-ceremony-overlay';
+    overlay.style.cssText =
+      'position:fixed; inset:0; z-index:10000; pointer-events:auto; display:flex; align-items:center; justify-content:center; padding:20px; background:radial-gradient(circle at 50% 35%, rgba(255,204,70,0.22), rgba(8,8,12,0.97) 68%); color:#f7f2e3; font-family:inherit;';
+    this.root.appendChild(overlay);
+
+    let closed = false;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      } else if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (showingFullList) {
+          close();
+          return;
+        }
+        if (this.bdorCeremonyTimer !== null) {
+          window.clearTimeout(this.bdorCeremonyTimer);
+          this.bdorCeremonyTimer = null;
+        }
+        const c = ordered[idx];
+        if (!c) {
+          close();
+          return;
+        }
+        if (c.rank === 1 && !revealed) {
+          revealed = true;
+          renderStep();
+        } else if (c.rank === 1 && revealed) {
+          renderFullList();
+        } else {
+          idx += 1;
+          renderStep();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    const close = (triggerCallback = true) => {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener('keydown', onKeyDown);
+      if (this.bdorCeremonyTimer !== null) {
+        window.clearTimeout(this.bdorCeremonyTimer);
+        this.bdorCeremonyTimer = null;
+      }
+      overlay.remove();
+      if (triggerCallback && onClose) onClose();
+    };
+
+    const renderFigureSvg = (holdingTrophy: boolean, accent: string, mystery = false) => `
+      <svg width="140" height="170" viewBox="0 0 140 170" style="filter:drop-shadow(0 0 18px ${accent});">
+        <!-- Spotlight halo -->
+        <ellipse cx="70" cy="156" rx="46" ry="8" fill="${accent}" opacity="0.35"/>
+        <!-- Body silhouette -->
+        <circle cx="70" cy="38" r="16" fill="${mystery ? '#1b1b22' : '#141418'}" stroke="${accent}" stroke-width="2.5"/>
+        <path d="M46 62 Q70 52 94 62 L102 108 L86 112 L82 152 L72 152 L70 116 L68 152 L58 152 L54 112 L38 108 Z"
+              fill="${mystery ? '#1b1b22' : '#141418'}" stroke="${accent}" stroke-width="2.2"/>
+        ${
+          holdingTrophy
+            ? `
+              <!-- Raised arm holding Golden Ballon d'Or -->
+              <path d="M90 68 L112 42" stroke="${accent}" stroke-width="6" stroke-linecap="round"/>
+              <path d="M104 44 L120 44 L117 58 L107 58 Z" fill="#6b4e16" stroke="#ffd166" stroke-width="1.5"/>
+              <circle cx="112" cy="32" r="13" fill="#ffd166" stroke="#fff3c4" stroke-width="2"/>
+              <circle cx="108" cy="28" r="4" fill="#fff8dc" opacity="0.8"/>
+            `
+            : mystery
+              ? `<text x="70" y="96" text-anchor="middle" fill="${accent}" font-size="34" font-weight="900">?</text>`
+              : ''
+        }
+      </svg>
+    `;
+
+    const renderFullList = () => {
+      showingFullList = true;
+      if (this.bdorCeremonyTimer !== null) {
+        window.clearTimeout(this.bdorCeremonyTimer);
+        this.bdorCeremonyTimer = null;
+      }
+      const rows = ranking
+        .map(
+          (r) => `
+          <div style="display:flex; justify-content:space-between; gap:12px; padding:5px 8px; border-bottom:1px solid rgba(255,255,255,0.08); font-size:13px;${r.rank === 1 ? ' background:rgba(255,209,102,0.16); color:#ffd166; font-weight:800;' : r.isUser ? ' color:#ffd166; font-weight:700;' : ''}">
+            <span><strong>${r.rank}.</strong> ${this.escapeHtml(r.name)} <small style="opacity:.7;">(${this.escapeHtml(r.clubName)})</small></span>
+            <span>${r.score.toFixed(1)}점 · ${r.goals}G ${r.assists}A</span>
+          </div>`
+        )
+        .join('');
+      overlay.innerHTML = `
+        <div style="width:min(540px,100%); background:#101016; border:1px solid rgba(255,209,102,0.45); border-radius:16px; padding:20px; box-shadow:0 20px 60px rgba(0,0,0,0.65);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <strong style="font-size:18px; color:#ffd166;">S${season} 발롱도르 최종 순위 (1–${ranking.length}위)</strong>
+            <button type="button" id="bdor-close" class="btn-ghost btn-sm">닫기</button>
+          </div>
+          <div style="max-height:60vh; overflow-y:auto;">${rows}</div>
+        </div>
+      `;
+      overlay.querySelector('#bdor-close')?.addEventListener('click', () => close());
+    };
+
+    const renderStep = () => {
+      if (closed) return;
+      const c = ordered[idx];
+      if (!c) {
+        renderFullList();
+        return;
+      }
+      const isWinner = c.rank === 1;
+      const accent = isWinner ? '#ffd166' : c.rank <= 3 ? '#f3c669' : c.rank <= 10 ? '#d8dee9' : '#9aa4b2';
+
+      if (isWinner && !revealed) {
+        overlay.innerHTML = `
+          <div style="text-align:center; max-width:460px; width:100%; background:#0e0e14; border:1px solid rgba(255,209,102,0.55); border-radius:20px; padding:28px 22px; box-shadow:0 0 50px rgba(255,209,102,0.22);">
+            <div style="letter-spacing:0.22em; font-size:12px; color:#ffd166; font-weight:800; margin-bottom:8px;">BALLON D'OR · S${season}</div>
+            <div style="font-size:15px; opacity:.85; margin-bottom:10px;">올해의 발롱도르 수상자는…</div>
+            <div style="margin:6px auto 12px;">${renderFigureSvg(false, '#ffd166', true)}</div>
+            <div style="font-size:44px; font-weight:900; color:#ffd166; letter-spacing:0.12em;">???</div>
+            <div style="margin-top:20px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+              <button type="button" id="bdor-reveal-now" class="btn-match btn-sm">수상자 공개</button>
+              <button type="button" id="bdor-skip" class="btn-ghost btn-sm">전체 순위</button>
+              <button type="button" id="bdor-close" class="btn-ghost btn-sm">닫기</button>
+            </div>
+          </div>
+        `;
+        overlay.querySelector('#bdor-reveal-now')?.addEventListener('click', () => {
+          if (this.bdorCeremonyTimer !== null) {
+            window.clearTimeout(this.bdorCeremonyTimer);
+            this.bdorCeremonyTimer = null;
+          }
+          revealed = true;
+          renderStep();
+        });
+        overlay.querySelector('#bdor-skip')?.addEventListener('click', renderFullList);
+        overlay.querySelector('#bdor-close')?.addEventListener('click', () => close());
+        this.bdorCeremonyTimer = window.setTimeout(() => {
+          revealed = true;
+          renderStep();
+        }, 1600);
+        return;
+      }
+
+      if (isWinner && revealed) {
+        overlay.innerHTML = `
+          <div style="text-align:center; max-width:480px; width:100%; background:radial-gradient(circle at 50% 20%, rgba(255,209,102,0.2), #0e0e14 65%); border:2px solid #ffd166; border-radius:20px; padding:28px 22px; box-shadow:0 0 70px rgba(255,209,102,0.35);">
+            <div style="letter-spacing:0.22em; font-size:12px; color:#ffd166; font-weight:800; margin-bottom:4px;">🏆 BALLON D'OR WINNER · S${season}</div>
+            <div style="margin:8px auto 8px;">${renderFigureSvg(true, '#ffd166', false)}</div>
+            <div style="font-size:32px; font-weight:900; color:#ffd166; line-height:1.15;">${this.escapeHtml(c.name)}</div>
+            <div style="font-size:14px; opacity:.9; margin-top:6px;">${this.escapeHtml(c.clubName)} · ${this.escapeHtml(c.league)}</div>
+            <div style="font-size:13px; color:#ffe7a3; margin-top:8px; font-weight:700;">총점 ${c.score.toFixed(1)}점 · ${c.goals}골 ${c.assists}도움${c.wonUcl ? ' · 챔스 우승' : ''}${c.wonLeague ? ' · 리그 우승' : ''}</div>
+            <div style="margin-top:20px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+              <button type="button" id="bdor-3d" class="btn-match btn-sm">3D 시상식</button>
+              <button type="button" id="bdor-skip" class="btn-secondary btn-sm">30위 전체 보기</button>
+              <button type="button" id="bdor-close" class="btn-ghost btn-sm">닫기</button>
+            </div>
+          </div>
+        `;
+        overlay.querySelector('#bdor-3d')?.addEventListener('click', () => {
+          const subtitle = `${c.clubName} · 총점 ${c.score.toFixed(1)}점 · ${c.goals}골 ${c.assists}도움${c.wonUcl ? ' · 챔스 우승' : ''}${c.wonLeague ? ' · 리그 우승' : ''}`;
+          close(false);
+          this.callbacks.onPlayBallonDor3D(c.name, c.clubId, season, subtitle);
+        });
+        overlay.querySelector('#bdor-skip')?.addEventListener('click', renderFullList);
+        overlay.querySelector('#bdor-close')?.addEventListener('click', () => close());
+        return;
+      }
+
+      overlay.innerHTML = `
+        <div style="text-align:center; max-width:440px; width:100%; background:#101016; border:1px solid rgba(255,255,255,0.18); border-radius:20px; padding:24px 20px;">
+          <div style="letter-spacing:0.2em; font-size:11px; color:${accent}; font-weight:800; margin-bottom:6px;">BALLON D'OR · S${season}</div>
+          <div style="font-size:38px; font-weight:900; color:${accent}; line-height:1;">#${c.rank}</div>
+          <div style="margin:6px auto;">${renderFigureSvg(false, accent, false)}</div>
+          <div style="font-size:24px; font-weight:800;${c.isUser ? ' color:#ffd166;' : ''}">${this.escapeHtml(c.name)}</div>
+          <div style="font-size:13px; opacity:.78; margin-top:4px;">${this.escapeHtml(c.clubName)}</div>
+          <div style="font-size:12px; opacity:.88; margin-top:6px;">${c.score.toFixed(1)}점 · ${c.goals}골 ${c.assists}도움</div>
+          <div style="margin-top:18px; display:flex; justify-content:center; gap:8px;">
+            <button type="button" id="bdor-next" class="btn-match btn-sm">다음</button>
+            <button type="button" id="bdor-skip" class="btn-ghost btn-sm">전체 순위</button>
+            <button type="button" id="bdor-close" class="btn-ghost btn-sm">닫기</button>
+          </div>
+        </div>
+      `;
+      overlay.querySelector('#bdor-next')?.addEventListener('click', () => {
+        if (this.bdorCeremonyTimer !== null) window.clearTimeout(this.bdorCeremonyTimer);
+        idx += 1;
+        renderStep();
+      });
+      overlay.querySelector('#bdor-skip')?.addEventListener('click', renderFullList);
+      overlay.querySelector('#bdor-close')?.addEventListener('click', () => close());
+
+      const delay = c.rank <= 5 ? 1100 : c.rank <= 10 ? 750 : 420;
+      this.bdorCeremonyTimer = window.setTimeout(() => {
+        idx += 1;
+        renderStep();
+      }, delay);
+    };
+
+    renderStep();
+  }
+
+  private playNxgnCeremony(ranking: NxgnEntry[], season: number, eligible?: boolean): void {
+    if (!ranking.length) return;
+    this.root.querySelector('#nxgn-ceremony-overlay')?.remove();
+
+    const userEntry = ranking.find((r) => r.isUser);
+    const target = userEntry ?? ranking[0];
+    const overlay = document.createElement('div');
+    overlay.id = 'nxgn-ceremony-overlay';
+    overlay.style.cssText =
+      'position:fixed; inset:0; z-index:10000; pointer-events:auto; display:flex; align-items:center; justify-content:center; padding:20px; background:radial-gradient(circle at 50% 30%, rgba(52,211,153,0.22), rgba(8,10,14,0.97) 68%); color:#e9fbf4; font-family:inherit;';
+    this.root.appendChild(overlay);
+
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener('keydown', onKeyDown);
+      overlay.remove();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    const rows = ranking
+      .map(
+        (r) => `
+          <div style="display:flex; justify-content:space-between; gap:12px; padding:5px 8px; border-bottom:1px solid rgba(255,255,255,0.08); font-size:13px;${r.rank === 1 ? ' background:rgba(52,211,153,0.16); color:#7ef9c9; font-weight:800;' : r.isUser ? ' background:rgba(255,209,102,0.12); color:#ffd166; font-weight:700;' : ''}">
+            <span><strong>${r.rank}.</strong> ${this.escapeHtml(r.name)} <small style="opacity:.7;">(${this.escapeHtml(r.clubName)}, ${r.age}세)</small></span>
+            <span>OVR ${r.ovr}</span>
+          </div>`
+      )
+      .join('');
+
+    const statusLine =
+      eligible === false
+        ? `<div style="font-size:12px; opacity:.75; margin-bottom:10px;">만 21세 이상 — NXGN 졸업</div>`
+        : userEntry
+          ? `<div style="font-size:13px; color:#ffd166; font-weight:700; margin-bottom:10px;">내 시즌 최종 순위: #${userEntry.rank} (OVR ${userEntry.ovr})</div>`
+          : '';
+
+    overlay.innerHTML = `
+      <div style="width:min(540px,100%); background:#0e1214; border:1px solid rgba(52,211,153,0.45); border-radius:16px; padding:20px; box-shadow:0 20px 60px rgba(0,0,0,0.65);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+          <div>
+            <div style="letter-spacing:0.18em; font-size:11px; color:#34d399; font-weight:800;">NXGN 50 · S${season}</div>
+            <strong style="font-size:18px; color:#7ef9c9;">시즌 종료 유망주 최종 순위 (1–${ranking.length}위)</strong>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" id="nxgn-3d" class="btn-match btn-sm">3D 컷신</button>
+            <button type="button" id="nxgn-close" class="btn-ghost btn-sm">닫기</button>
+          </div>
+        </div>
+        ${statusLine}
+        <div style="max-height:58vh; overflow-y:auto;">${rows}</div>
+      </div>
+    `;
+    overlay.querySelector('#nxgn-3d')?.addEventListener('click', () => {
+      close();
+      this.callbacks.onPlayNxgn3D(
+        target.name,
+        target.clubId,
+        season,
+        target.rank,
+        target.age,
+        target.ovr
+      );
+    });
+    overlay.querySelector('#nxgn-close')?.addEventListener('click', close);
   }
 }

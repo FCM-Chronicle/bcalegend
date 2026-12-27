@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { COLORS, GOAL, MATCH_PITCH } from '../core/constants';
 import type { StadiumTier } from '../data/realTeams';
 import {
@@ -63,7 +64,12 @@ export class MatchStadium {
     if (!force && this.currentTier === tier) return;
     this.currentTier = tier;
 
-    // Clear previous stadium architecture while keeping pitch, chalk lines & goals untouched
+    // Clear previous stadium architecture & dispose geometries to avoid GPU leaks
+    this.structureGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+      }
+    });
     while (this.structureGroup.children.length > 0) {
       this.structureGroup.remove(this.structureGroup.children[0]);
     }
@@ -85,6 +91,77 @@ export class MatchStadium {
       this.buildElitePerimeterBoards();
       this.buildEliteMegaArena();
       this.buildDugouts(true);
+    }
+
+    // Merge static meshes sharing the same material to slash draw calls (~450 -> ~20)
+    this.batchStructureGroup();
+  }
+
+  private batchStructureGroup(): void {
+    this.structureGroup.updateMatrixWorld(true);
+    const invGroup = new THREE.Matrix4().copy(this.structureGroup.matrixWorld).invert();
+    const relMat = new THREE.Matrix4();
+
+    const buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; originals: THREE.Mesh[] }>();
+    const allMeshes: THREE.Mesh[] = [];
+    this.structureGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !Array.isArray(obj.material)) {
+        allMeshes.push(obj);
+      }
+    });
+
+    for (const mesh of allMeshes) {
+      const src = mesh.geometry;
+      const pos = src.getAttribute('position');
+      if (!pos) continue;
+      const hasNormal = Boolean(src.getAttribute('normal'));
+      const hasUv = Boolean(src.getAttribute('uv'));
+      const mat = mesh.material as THREE.Material;
+      const key = `${mat.uuid}|${hasNormal ? 1 : 0}|${hasUv ? 1 : 0}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { mat, geos: [], originals: [] };
+        buckets.set(key, bucket);
+      }
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      for (const attrName of Object.keys(g.attributes)) {
+        if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+          g.deleteAttribute(attrName);
+        }
+      }
+      relMat.multiplyMatrices(invGroup, mesh.matrixWorld);
+      g.applyMatrix4(relMat);
+      bucket.geos.push(g);
+      bucket.originals.push(mesh);
+    }
+
+    // Clear original hierarchy and rebuild strictly as batched flat meshes
+    while (this.structureGroup.children.length > 0) {
+      this.structureGroup.remove(this.structureGroup.children[0]);
+    }
+
+    for (const bucket of buckets.values()) {
+      if (bucket.geos.length === 1) {
+        const single = new THREE.Mesh(bucket.geos[0], bucket.mat);
+        single.matrixAutoUpdate = false;
+        single.updateMatrix();
+        this.structureGroup.add(single);
+        bucket.originals[0].geometry.dispose();
+        continue;
+      }
+      const merged = mergeGeometries(bucket.geos, false);
+      for (const g of bucket.geos) g.dispose();
+      if (merged) {
+        const mesh = new THREE.Mesh(merged, bucket.mat);
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        this.structureGroup.add(mesh);
+        for (const orig of bucket.originals) orig.geometry.dispose();
+      } else {
+        for (const orig of bucket.originals) {
+          this.structureGroup.add(orig);
+        }
+      }
     }
   }
 
@@ -507,6 +584,11 @@ export class MatchStadium {
     countX = 10,
     countZ = 14
   ): void {
+    const boardMats = textures.map((tex) =>
+      emissiveBoost
+        ? new THREE.MeshBasicMaterial({ map: tex })
+        : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65 })
+    );
     const placeLine = (
       count: number,
       span: number,
@@ -516,10 +598,7 @@ export class MatchStadium {
       const segW = span / count;
       for (let i = 0; i < count; i++) {
         const [x, z] = posFn(i);
-        const tex = textures[i % textures.length];
-        const mat = emissiveBoost
-          ? new THREE.MeshBasicMaterial({ map: tex })
-          : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65 });
+        const mat = boardMats[i % boardMats.length];
         const board = new THREE.Mesh(
           new THREE.BoxGeometry(segW - (emissiveBoost ? 0.02 : 0.12), boardH, 0.2),
           mat

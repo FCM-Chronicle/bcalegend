@@ -544,18 +544,18 @@ kbd {
 
 .possession-vignette.active.pressure {
   background: radial-gradient(
-    ellipse 55% 50% at center,
-    rgba(0, 0, 0, 0) 30%,
-    rgba(28, 14, 12, 0.44) 66%,
-    rgba(16, 6, 6, 0.82) 100%
+    ellipse 54% 48% at center,
+    rgba(0, 0, 0, 0) 28%,
+    rgba(165, 22, 28, 0.36) 65%,
+    rgba(135, 10, 16, 0.78) 100%
   );
-  box-shadow: inset 0 0 108px rgba(217, 90, 102, 0.28);
-  animation: possPressurePulse 0.9s ease-in-out infinite alternate;
+  box-shadow: inset 0 0 120px rgba(235, 48, 56, 0.55);
+  animation: possPressurePulse 0.75s ease-in-out infinite alternate;
 }
 
 @keyframes possPressurePulse {
   from {
-    opacity: 0.86;
+    opacity: 0.78;
   }
   to {
     opacity: 1;
@@ -5444,4 +5444,95 @@ body.mobile-touch .touch-layer.tackle-cooling .touch-arc-tackle {
     transform: scale(1);
     opacity: 1;
   }
+}
+
+/* ==================== THERMAL / LOW-POWER COMPOSITOR MODE ====================
+ * Android WebView backdrop-filter over a live WebGL canvas triggers expensive
+ * full-screen readback + Gaussian blur passes EVERY frame. Removing blur and
+ * heavy glow compositing on mobile/low-power cuts GPU heat dramatically while
+ * keeping high-contrast crisp dark glass surfaces.
+ */
+body.mobile-touch .scoreboard,
+body.low-power .scoreboard,
+body.mobile-touch .poss-focus-badge,
+body.low-power .poss-focus-badge,
+body.mobile-touch .pointer-lock-pill,
+body.low-power .pointer-lock-pill,
+body.mobile-touch .skill-chip,
+body.low-power .skill-chip,
+body.mobile-touch .apple-glass,
+body.low-power .apple-glass,
+body.mobile-touch .modal-card,
+body.low-power .modal-card,
+body.mobile-touch .modal-overlay,
+body.low-power .modal-overlay,
+body.mobile-touch .menu-card,
+body.low-power .menu-card,
+body.mobile-touch .touch-btn,
+body.low-power .touch-btn,
+body.mobile-touch .touch-stick-base,
+body.low-power .touch-stick-base,
+body.mobile-touch .touch-arc-btn,
+body.low-power .touch-arc-btn,
+body.mobile-touch .touch-skill-wheel,
+body.low-power .touch-skill-wheel,
+body.mobile-touch .hl-intro-card,
+body.low-power .hl-intro-card,
+body.mobile-touch .celeb-hud,
+body.low-power .celeb-hud,
+body.mobile-touch .replay-badge,
+body.low-power .replay-badge,
+body.mobile-touch .rotate-tip,
+body.low-power .rotate-tip,
+body.mobile-touch .mini-stat-pill,
+body.low-power .mini-stat-pill,
+body.mobile-touch .icon-btn,
+body.low-power .icon-btn,
+body.mobile-touch .hub-tabs,
+body.low-power .hub-tabs {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.mobile-touch .scoreboard,
+body.low-power .scoreboard,
+body.mobile-touch .mini-stat-pill,
+body.low-power .mini-stat-pill,
+body.mobile-touch .icon-btn,
+body.low-power .icon-btn {
+  background: rgba(16, 18, 22, 0.90);
+}
+
+body.mobile-touch .touch-arc-btn,
+body.low-power .touch-arc-btn,
+body.mobile-touch .touch-btn,
+body.low-power .touch-btn,
+body.mobile-touch .touch-stick-base,
+body.low-power .touch-stick-base {
+  background: rgba(12, 18, 24, 0.72);
+  box-shadow: none !important;
+}
+
+body.mobile-touch .touch-btn-shoot,
+body.low-power .touch-btn-shoot {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+}
+
+body.mobile-touch .possession-vignette.active.pressure,
+body.low-power .possession-vignette.active.pressure {
+  animation: none !important;
+  opacity: 0.9;
+}
+
+body.mobile-touch .modal-card,
+body.low-power .modal-card,
+body.mobile-touch .menu-card,
+body.low-power .menu-card {
+  background: rgba(20, 22, 26, 0.96);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+}
+
+body.mobile-touch .modal-overlay,
+body.low-power .modal-overlay {
+  background: rgba(10, 12, 16, 0.78);
 }

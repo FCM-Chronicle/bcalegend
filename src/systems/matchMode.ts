@@ -216,7 +216,7 @@ export function buildUserAvatarRig(
   };
 }
 
-export type CelebrationMoveId = 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point';
+export type CelebrationMoveId = 'slide' | 'siuuu' | 'fist' | 'ears' | 'arms' | 'heart' | 'pray' | 'plane' | 'camera' | 'olise' | 'mask' | 'mask_slide' | 'ring' | 'calma' | 'shush' | 'louder' | 'roar' | 'jersey' | 'point';
 
 interface ReplayFrame {
   ballX: number;
@@ -425,6 +425,12 @@ export class MatchModeSystem {
 
   // Post-goal interactive Celebration & Slow-Mo TV Replay
   postGoalStage: 'none' | 'celebration' | 'replay' = 'none';
+  replayExportActive = false;
+  replayExportAngle: 'first' | 'third' = 'first';
+  private onReplayExportFinish?: () => void;
+  private replayLookTarget = new THREE.Vector3();
+  private replayLookInit = false;
+  private replayCamSide: -1 | 1 = -1;
   postGoalTimer = 0;
   lastGoalByHome = true;
   lastGoalByUser = false;
@@ -1169,6 +1175,9 @@ export class MatchModeSystem {
     }
     this.postGoalStage = 'replay';
     this.replayCursor = 0;
+    this.replayLookInit = false;
+    const midFrame = this.replayClip[Math.floor(this.replayClip.length * 0.6)];
+    this.replayCamSide = midFrame.ballX >= 0 ? -1 : 1;
     this.replayPreHoldTimer = this.lastGoalWasFreeKick ? 2.2 : 0;
     this.postGoalTimer =
       this.replayPreHoldTimer + Math.max(1.2, (this.replayClip.length * this.replaySampleInterval) / 0.52);
@@ -1188,7 +1197,28 @@ export class MatchModeSystem {
     }
   }
 
+  startReplayExport(onFinish: () => void): boolean {
+    if (this.postGoalStage !== 'replay' || this.replayClip.length < 4) return false;
+    this.replayExportActive = true;
+    this.replayExportAngle = 'first';
+    this.onReplayExportFinish = onFinish;
+    this.replayCursor = 0;
+    this.replayPreHoldTimer = 0;
+    this.replayLookInit = false;
+    this.postGoalTimer = 999;
+    return true;
+  }
+
+  cancelReplayExport(): void {
+    this.replayExportActive = false;
+    this.replayExportAngle = 'first';
+    this.onReplayExportFinish = undefined;
+  }
+
   private finishReplayAndKickoff(player: PlayerController, ball: SoccerBall): void {
+    this.replayExportActive = false;
+    this.replayExportAngle = 'first';
+    this.onReplayExportFinish = undefined;
     this.postGoalStage = 'none';
     this.postGoalTimer = 0;
     this.celebrationMove = null;
@@ -1248,12 +1278,13 @@ export class MatchModeSystem {
       const pt = this.celebMoveTimer;
       const craneStart = 2.4;
       const crane = smooth((pt - craneStart) / 1.35);
-      const baseDist = this.celebrationMove === 'slide' ? 6.2 : 6.9;
-      const baseH = this.celebrationMove === 'slide' ? 1.85 : this.celebrationMove === 'siuuu' ? 2.25 : 2.15;
+      const isSlide = this.celebrationMove === 'slide' || this.celebrationMove === 'mask_slide';
+      const baseDist = isSlide ? 6.2 : 6.9;
+      const baseH = isSlide ? 1.85 : this.celebrationMove === 'siuuu' ? 2.25 : 2.15;
       distFront = baseDist + crane * 3.8;
       orbitAngle = Math.sin(pt * 0.68) * 0.72;
       camH = baseH + crane * 3.9;
-      lookH = (this.celebrationMove === 'slide' ? 0.8 : 1.1) + crane * 0.15;
+      lookH = (isSlide ? 0.8 : 1.1) + crane * 0.15;
       targetFov = 50 + crane * 8;
     }
 
@@ -1492,6 +1523,21 @@ export class MatchModeSystem {
         av.rightLeg.rotation.set(0.04, 0, 0.11);
         break;
       }
+      case 'mask_slide': {
+        // Mask Slide: knee slide low on turf while putting BOTH hands over eyes/face covering the whole face!
+        const ease = smooth(t / 0.28);
+        av.body.position.y = -0.36 * ease;
+        av.upperBody.rotation.set(-0.22 * ease, Math.sin(t * 1.4) * 0.04, 0);
+        av.leftLeg.rotation.set(-0.04 * ease, 0, -0.09 * ease);
+        av.rightLeg.rotation.set(-0.04 * ease, 0, 0.09 * ease);
+        av.leftShin.rotation.x = 1.52 * ease;
+        av.rightShin.rotation.x = 1.52 * ease;
+        av.leftArm.rotation.set(-2.22 * ease, 0, 0.22 * ease);
+        av.leftFore.rotation.set(-1.12 * ease, 0, 0.96 * ease);
+        av.rightArm.rotation.set(-2.22 * ease, 0, -0.22 * ease);
+        av.rightFore.rotation.set(-1.12 * ease, 0, -0.96 * ease);
+        break;
+      }
       case 'ring': {
         // Ahn Jung-hwan ring kiss: left hand pressed directly against center of the lips!
         const nod = Math.sin(t * 2.2) * 0.04;
@@ -1605,7 +1651,8 @@ export class MatchModeSystem {
       return { yaw: 0, pitch: 0, roll: 0, height: 0, fovBoost: 0 };
     }
     switch (this.celebrationMove) {
-      case 'slide': {
+      case 'slide':
+      case 'mask_slide': {
         // Knee slide: dramatic low turf glide + slight tilt!
         const ease = Math.min(1, t / 0.35);
         return {
@@ -1697,21 +1744,64 @@ export class MatchModeSystem {
     }
   }
 
-  /** Drives the TV broadcast side-angle camera during slow-mo replay playback */
+  /** Drives the TV broadcast side-angle camera (or 1st-person during replay export) */
   applyReplayCamera(camera: THREE.PerspectiveCamera, ball: SoccerBall): boolean {
     if (this.postGoalStage !== 'replay' || this.replayClip.length < 2) return false;
     if (this.userAvatar) {
       this.userAvatar.setShirtless(false);
       this.userAvatar.heldJersey.visible = false;
     }
+    if (this.replayExportActive && this.replayExportAngle === 'first') {
+      const idx = Math.max(0, Math.min(this.replayClip.length - 1, Math.floor(this.replayCursor)));
+      const f0 = this.replayClip[idx];
+      const f1 = this.replayClip[Math.min(this.replayClip.length - 1, idx + 1)];
+      const frac = Math.max(0, Math.min(1, this.replayCursor - idx));
+      const ux = f0.userX + (f1.userX - f0.userX) * frac;
+      const uz = f0.userZ + (f1.userZ - f0.userZ) * frac;
+      if (this.userAvatar) this.userAvatar.group.visible = false;
+      const desiredPos = new THREE.Vector3(ux, 1.65, uz);
+      const desiredLook = new THREE.Vector3(
+        ux * 0.25 + ball.pos.x * 0.75,
+        Math.max(0.95, ball.pos.y * 0.6 + 0.7),
+        uz * 0.15 + ball.pos.z * 0.85
+      );
+      if (!this.replayLookInit) {
+        camera.position.copy(desiredPos);
+        this.replayLookTarget.copy(desiredLook);
+        this.replayLookInit = true;
+      } else {
+        camera.position.lerp(desiredPos, 0.28);
+        this.replayLookTarget.lerp(desiredLook, 0.12);
+      }
+      camera.lookAt(this.replayLookTarget);
+      if (Math.abs(camera.fov - 72) > 0.2) {
+        camera.fov = 72;
+        camera.updateProjectionMatrix();
+      }
+      return true;
+    }
+    if (this.userAvatar) this.userAvatar.group.visible = true;
     const endSide = this.lastGoalByHome ? -1 : 1; // north (-Z) or south (+Z)
-    const camX = ball.pos.x >= 0 ? -15.5 : 15.5;
+    const camX = this.replayCamSide * 15.5;
     const targetCamZ = Math.max(
       -MATCH_PITCH.HALF_LENGTH - 6,
       Math.min(MATCH_PITCH.HALF_LENGTH + 6, ball.pos.z - endSide * 11.5)
     );
-    camera.position.lerp(new THREE.Vector3(camX, 6.6, targetCamZ), 0.14);
-    camera.lookAt(ball.pos.x * 0.75, Math.max(0.8, ball.pos.y * 0.8 + 0.5), ball.pos.z);
+    const desiredPos = new THREE.Vector3(camX, 6.6, targetCamZ);
+    const desiredLook = new THREE.Vector3(
+      ball.pos.x * 0.72,
+      Math.max(0.9, ball.pos.y * 0.55 + 0.7),
+      ball.pos.z
+    );
+    if (!this.replayLookInit) {
+      camera.position.copy(desiredPos);
+      this.replayLookTarget.copy(desiredLook);
+      this.replayLookInit = true;
+    } else {
+      camera.position.lerp(desiredPos, 0.08);
+      this.replayLookTarget.lerp(desiredLook, 0.1);
+    }
+    camera.lookAt(this.replayLookTarget);
     if (Math.abs(camera.fov - 56) > 0.2) {
       camera.fov = 56;
       camera.updateProjectionMatrix();
@@ -2194,8 +2284,11 @@ export class MatchModeSystem {
     );
     this.group.add(this.userAvatar.group);
 
+    const replaceId = homeSlots.some((s) => s.id === userSlotId)
+      ? userSlotId
+      : (homeSlots.find((s) => s.isUser)?.id ?? homeSlots[homeSlots.length - 1]?.id);
     for (const slot of homeSlots) {
-      if (slot.id === userSlotId) continue; // human player replaces this slot!
+      if (slot.id === replaceId) continue; // human player replaces this slot!
       const p = new MatchAIPlayer(slot, homeMats);
       this.homeAI.push(p);
       this.allAI.push(p);
@@ -2491,7 +2584,7 @@ export class MatchModeSystem {
     player.pos.z += fwdZ * 0.65;
 
     if (ball.pos.y > 1.85) {
-      this.adjustRating(-0.16, '태클 실패');
+      this.adjustRating(-0.08, '태클 실패');
       return { hit: false };
     }
 
@@ -2563,7 +2656,7 @@ export class MatchModeSystem {
     }
 
     // Whiffed tackle!
-    this.adjustRating(-0.16, '태클 실패');
+    this.adjustRating(-0.08, '태클 실패');
     return { hit: false };
   }
 
@@ -2851,7 +2944,7 @@ export class MatchModeSystem {
           scorerAI.rightLeg.rotation.set(-bounce * 0.1, 0, 0.06);
           scorerAI.leftShin.rotation.x = 0.08 + bounce * 0.26;
           scorerAI.rightShin.rotation.x = 0.08 + bounce * 0.22;
-        } else if (this.celebrationMove === 'slide' || this.celebrationMove === 'plane') {
+        } else if (this.celebrationMove === 'slide' || this.celebrationMove === 'mask_slide' || this.celebrationMove === 'plane') {
           const spd = this.celebrationMove === 'plane' ? 5.2 : 4.6 * Math.max(0.22, 1 - this.celebMoveTimer * 0.42);
           player.pos.x = Math.max(
             -MATCH_PITCH.HALF_WIDTH + 1.5,
@@ -2966,6 +3059,19 @@ export class MatchModeSystem {
       }
       const idx = Math.floor(this.replayCursor);
       if (idx >= this.replayClip.length - 1) {
+        if (this.replayExportActive) {
+          if (this.replayExportAngle === 'first') {
+            this.replayExportAngle = 'third';
+            this.replayCursor = 0;
+            this.replayLookInit = false;
+            return out;
+          }
+          const cb = this.onReplayExportFinish;
+          this.onReplayExportFinish = undefined;
+          this.replayExportActive = false;
+          this.replayExportAngle = 'first';
+          if (cb) cb();
+        }
         this.finishReplayAndKickoff(player, ball);
         if (this.finished && !this.finishedEmitted) {
           this.finishedEmitted = true;

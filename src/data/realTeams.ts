@@ -8,7 +8,7 @@ import {
   type TeamSide,
 } from './formations';
 
-/** Compact tuple: [name, pos, ovr, pace, sho, pas, dri, def, phy, leftFoot(0|1), altPos, koName?, nationality?] */
+/** Compact tuple: [name, pos, ovr, pace, sho, pas, dri, def, phy, leftFoot(0|1), altPos, koName?, nationality?, birthYear?] */
 type PlayerTuple = [
   string,
   string,
@@ -23,6 +23,7 @@ type PlayerTuple = [
   string,
   string?,
   string?,
+  number?,
 ];
 
 interface RawClub {
@@ -50,6 +51,7 @@ export interface RealPlayer {
   physicality: number;
   preferredFoot: 'left' | 'right';
   altPositions: string[];
+  birthYear?: number;
 }
 
 export interface RealClub {
@@ -99,17 +101,198 @@ export const ALL_CLUBS: RealClub[] = parsed.clubs.map((c) => ({
     physicality: p[8],
     preferredFoot: p[9] === 1 ? 'left' : 'right',
     altPositions: p[10] ? p[10].split(/\s+/).filter(Boolean) : [],
+    birthYear: typeof p[13] === 'number' ? p[13] : undefined,
   })),
 }));
 
 const CLUB_MAP = new Map<string, RealClub>(ALL_CLUBS.map((c) => [c.id, c]));
+const EXTRA_CLUB_MAP = new Map<string, RealClub>();
+
+interface BaseClubSnapshot {
+  ovr: number;
+  players: RealPlayer[];
+}
+
+const BASE_CLUB_SNAPSHOTS = new Map<string, BaseClubSnapshot>(
+  ALL_CLUBS.map((c) => [
+    c.id,
+    {
+      ovr: c.ovr,
+      players: c.players.map((p) => ({ ...p, altPositions: [...p.altPositions] })),
+    },
+  ])
+);
+
+let lastAppliedAgingSeason = 1;
+
+function hash01(seed: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h % 10000) / 10000;
+}
+
+function getAiRetirementChance(age: number): number {
+  if (age < 35) return 0;
+  if (age === 35) return 0.12;
+  if (age === 36) return 0.22;
+  if (age === 37) return 0.35;
+  if (age === 38) return 0.5;
+  if (age === 39) return 0.65;
+  if (age >= 42) return 1.0;
+  return 0.85;
+}
+
+function clampStat(v: number, min = 40, max = 96): number {
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+/**
+ * Deterministically ages, grows, declines, and retires all AI players across ALL_CLUBS
+ * for the given career season (Season 1 = 2027).
+ * Because `club.players` and `club.ovr` are updated in-place from immutable Season 1 snapshots,
+ * `buildClubFormation()` automatically picks the new Starting XI based on live aged OVRs
+ * and excludes retired players, with zero localStorage bloat.
+ */
+export function applyWorldPlayerAgingForSeason(season: number): void {
+  const safeSeason = Math.max(1, Math.round(season));
+  if (safeSeason === lastAppliedAgingSeason) return;
+  lastAppliedAgingSeason = safeSeason;
+
+  const yearsElapsed = safeSeason - 1;
+  const startYear = 2027;
+  const currentYear = startYear + yearsElapsed;
+
+  for (const club of ALL_CLUBS) {
+    const base = BASE_CLUB_SNAPSHOTS.get(club.id);
+    if (!base) continue;
+
+    if (yearsElapsed === 0) {
+      club.ovr = base.ovr;
+      club.players = base.players.map((p) => ({ ...p, altPositions: [...p.altPositions] }));
+      continue;
+    }
+
+    const activePlayers: RealPlayer[] = [];
+    const retiredFallback: RealPlayer[] = [];
+
+    for (const bp of base.players) {
+      const birthYear = bp.birthYear ?? startYear - 25;
+      const baseAge = startYear - birthYear;
+
+      let ovr = bp.ovr;
+      let pace = bp.pace;
+      let shooting = bp.shooting;
+      let passing = bp.passing;
+      let dribbling = bp.dribbling;
+      let defending = bp.defending;
+      let physicality = bp.physicality;
+      let retired = false;
+
+      const maxGrowthOvr = Math.min(94, bp.ovr + (baseAge <= 20 ? 12 : baseAge <= 23 ? 8 : 4));
+
+      for (let y = 1; y <= yearsElapsed; y++) {
+        const age = baseAge + y;
+        const r = hash01(`${club.id}|${bp.name}|${y}`);
+
+        // Check retirement for older players
+        const retChance = getAiRetirementChance(age);
+        if (retChance > 0 && r < retChance) {
+          retired = true;
+          break;
+        }
+
+        if (age <= 21) {
+          const gain = r < 0.35 ? 3 : r < 0.8 ? 2 : 1;
+          ovr = Math.min(maxGrowthOvr, ovr + gain);
+          pace = clampStat(pace + gain);
+          shooting = clampStat(shooting + gain);
+          passing = clampStat(passing + gain);
+          dribbling = clampStat(dribbling + gain);
+          defending = clampStat(defending + Math.max(0, gain - 1));
+          physicality = clampStat(physicality + gain);
+        } else if (age <= 24) {
+          const gain = r < 0.45 ? 2 : r < 0.85 ? 1 : 0;
+          ovr = Math.min(maxGrowthOvr, ovr + gain);
+          pace = clampStat(pace + gain);
+          shooting = clampStat(shooting + gain);
+          passing = clampStat(passing + gain);
+          dribbling = clampStat(dribbling + gain);
+          defending = clampStat(defending + (gain > 0 ? 1 : 0));
+          physicality = clampStat(physicality + gain);
+        } else if (age <= 28) {
+          if (r < 0.2 && ovr < maxGrowthOvr) {
+            ovr += 1;
+            shooting = clampStat(shooting + 1);
+            passing = clampStat(passing + 1);
+            dribbling = clampStat(dribbling + 1);
+          }
+        } else if (age >= 31) {
+          const drop = age >= 37 ? 3 : age >= 34 ? 2 : 1;
+          ovr = Math.max(48, ovr - drop);
+          pace = clampStat(pace - drop - (age >= 34 ? 1 : 0), 40);
+          physicality = clampStat(physicality - drop, 40);
+          dribbling = clampStat(dribbling - Math.max(0, drop - 1), 42);
+          passing = clampStat(passing - (age >= 35 ? 1 : 0), 44);
+          shooting = clampStat(shooting - (age >= 36 ? 1 : 0), 44);
+          defending = clampStat(defending - (age >= 34 ? 1 : 0), 40);
+        }
+      }
+
+      const agedPlayer: RealPlayer = {
+        ...bp,
+        ovr,
+        pace,
+        shooting,
+        passing,
+        dribbling,
+        defending,
+        physicality,
+        altPositions: [...bp.altPositions],
+      };
+
+      if (retired) {
+        retiredFallback.push(agedPlayer);
+      } else {
+        activePlayers.push(agedPlayer);
+      }
+    }
+
+    // Ensure every club always keeps at least 14 playable players (never breaks Starting XI)
+    if (activePlayers.length < 14 && retiredFallback.length > 0) {
+      retiredFallback.sort((a, b) => (b.birthYear ?? 0) - (a.birthYear ?? 0) || b.ovr - a.ovr);
+      while (activePlayers.length < 14 && retiredFallback.length > 0) {
+        activePlayers.push(retiredFallback.shift()!);
+      }
+    }
+
+    activePlayers.sort((a, b) => b.ovr - a.ovr);
+    club.players = activePlayers;
+
+    // Recalculate club OVR from the top 11 active players
+    const xi = activePlayers.slice(0, 11);
+    if (xi.length > 0) {
+      club.ovr = Math.round(xi.reduce((acc, p) => acc + p.ovr, 0) / xi.length);
+    }
+  }
+
+  // Keep variable referenced cleanly for clarity
+  void currentYear;
+}
+
+/** Registers a dynamically built club (e.g. a national team squad) so matchMode can load it cleanly. */
+export function registerExtraClub(club: RealClub): void {
+  EXTRA_CLUB_MAP.set(club.id, club);
+}
 
 export const KLEAGUE_CLUBS: RealClub[] = ALL_CLUBS
   .filter((c) => c.league === 'K League 1')
   .sort((a, b) => b.ovr - a.ovr || a.displayName.localeCompare(b.displayName, 'ko'));
 
 export function getClubById(id: string): RealClub {
-  return CLUB_MAP.get(id) ?? KLEAGUE_CLUBS[0] ?? ALL_CLUBS[0];
+  return CLUB_MAP.get(id) ?? EXTRA_CLUB_MAP.get(id) ?? KLEAGUE_CLUBS[0] ?? ALL_CLUBS[0];
 }
 
 export function getClubsByLeague(league: string): RealClub[] {
@@ -185,6 +368,7 @@ export type StadiumTier = 'low' | 'mid' | 'elite';
 
 export function getStadiumTierForLeague(league: string, clubOvr?: number): StadiumTier {
   if (
+    league === 'International' ||
     league === 'Premier League' ||
     league === 'LALIGA EA SPORTS' ||
     league === 'Bundesliga' ||

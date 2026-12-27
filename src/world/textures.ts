@@ -1,9 +1,14 @@
 import * as THREE from 'three';
 import { COLORS } from '../core/constants';
 
+const IS_MOBILE_TEX =
+  typeof window !== 'undefined' &&
+  (window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
+const TEX_ANISO = IS_MOBILE_TEX ? 1 : 4;
+
 export function createGrassTexture(): THREE.CanvasTexture {
-  const width = 1024;
-  const height = 1024;
+  const width = IS_MOBILE_TEX ? 512 : 1024;
+  const height = IS_MOBILE_TEX ? 512 : 1024;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -26,7 +31,8 @@ export function createGrassTexture(): THREE.CanvasTexture {
 
   // Fine organic blade grain noise
   ctx.globalAlpha = 1;
-  for (let i = 0; i < 42000; i++) {
+  const bladeCount = IS_MOBILE_TEX ? 12000 : 42000;
+  for (let i = 0; i < bladeCount; i++) {
     const x = Math.random() * width;
     const y = Math.random() * height;
     const shade = Math.random();
@@ -45,7 +51,7 @@ export function createGrassTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(2, 2);
-  tex.anisotropy = 8;
+  tex.anisotropy = TEX_ANISO;
   return tex;
 }
 
@@ -121,7 +127,7 @@ export function createSoccerBallTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = TEX_ANISO;
   return tex;
 }
 
@@ -153,7 +159,7 @@ export function createNetTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
+  tex.anisotropy = TEX_ANISO;
   return tex;
 }
 
@@ -341,7 +347,7 @@ export function createBoardTexture(label: string, bg: string, accent: string): T
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = TEX_ANISO;
   return tex;
 }
 

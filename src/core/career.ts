@@ -1,5 +1,25 @@
+import { createUclState, isEuropeanUclLeague, type UclState } from './ucl';
+import {
+  createInternationalState,
+  getScheduledInternationalCompetition,
+  isUserCalledUpToNationalTeam,
+  simulateInternationalRound,
+  simulateOtherContinentalCups,
+  USER_DEFAULT_NATION_CODE,
+  type InternationalState,
+  type OtherContinentalSimResult,
+} from './international';
+import {
+  computeBallonDorRanking,
+  computeNxgn50Ranking,
+  createPersistedGlobalSeasonSim,
+  type BallonDorCandidate,
+  type NxgnEntry,
+  type PersistedGlobalSeasonSim,
+} from './ballondor';
 import {
   ALL_CLUBS,
+  applyWorldPlayerAgingForSeason,
   getClubById,
   getClubsByLeague,
   getLeagueDisplayName,
@@ -146,6 +166,27 @@ export interface CareerState {
   /** Clubs that genuinely sent you an incoming offer for the current transfer window */
   incomingOfferIds?: string[];
   incomingOffersTag?: string;
+  /** Independent Mini-Swiss Champions League state (does not overlap domestic league) */
+  ucl?: UclState;
+  /** Scheduled international tournament state for Korea (Asian Cup / World Cup) */
+  international?: InternationalState;
+  /** Lightweight R16-to-champion sim results for Euro / Copa America / AFCON */
+  otherContinental?: OtherContinentalSimResult;
+  /** Season-locked global simulation (other league standings + star player stats) */
+  globalSeasonSim?: PersistedGlobalSeasonSim;
+  /** Latest season Ballon d'Or TOP 30 ranking */
+  ballonDorRanking?: BallonDorCandidate[];
+  /** Season number that `ballonDorRanking` belongs to */
+  ballonDorSeason?: number;
+  /** Latest season for which the Ballon d'Or ceremony overlay was already auto-shown */
+  ballonDorCeremonyShownSeason?: number;
+  /** Latest season-end NXGN 50 wonderkid ranking (ages 18-20) */
+  nxgnRanking?: NxgnEntry[];
+  /** Season number that `nxgnRanking` belongs to */
+  nxgnSeason?: number;
+  nxgnEligible?: boolean;
+  /** Latest season for which the NXGN 50 overlay was already auto-shown */
+  nxgnCeremonyShownSeason?: number;
 }
 
 /** Linked league pyramid pairs supporting automatic end-of-season promotion & relegation */
@@ -492,6 +533,18 @@ export function getAgePhaseInfo(age: number): { label: string; xpMult: number; i
   return { label: '노장', xpMult: 0.8, isDeclining: true };
 }
 
+/** Per-season random retirement probability (0..1) once the player gets old */
+export function getRetirementChance(age: number): number {
+  if (age < 35) return 0;
+  if (age === 35) return 0.15;
+  if (age === 36) return 0.25;
+  if (age === 37) return 0.4;
+  if (age === 38) return 0.55;
+  if (age === 39) return 0.7;
+  if (age >= 42) return 1.0;
+  return 0.85;
+}
+
 /** Seeds realistic rival Playmaker/Assist contenders using each real club's top midfielder/winger */
 function seedLeagueAssisters(leagueClubs: RealClub[], userClubId: string, userName = 'STRIKER'): ScorerEntry[] {
   const list: ScorerEntry[] = [
@@ -606,6 +659,14 @@ function initLeagueSeason(state: CareerState, clubId: string, userName: string):
   state.scorers = seedLeagueScorers(safeClubs, club.id, userName);
   state.assisters = seedLeagueAssisters(safeClubs, club.id, userName);
   state.pendingSeasonSummary = null;
+  if (isEuropeanUclLeague(activeLeague)) {
+    state.ucl = createUclState(state.season, club.id);
+  } else {
+    state.ucl = undefined;
+  }
+  if (state.international && state.international.season !== state.season) {
+    state.international = undefined;
+  }
 }
 
 export function createInitialCareer(clubId: string, userName = 'STRIKER'): CareerState {
@@ -662,6 +723,7 @@ export function createInitialCareer(clubId: string, userName = 'STRIKER'): Caree
     pendingSeasonSummary: null,
   };
   initLeagueSeason(state, safeClubId, userName);
+  applyWorldPlayerAgingForSeason(1);
   return state;
 }
 
@@ -709,7 +771,9 @@ export function loadCareerState(fallbackClubId: string, userName = 'STRIKER'): C
 
     if (!hasValidLeague) {
       initLeagueSeason(merged, club.id, userName);
-    } else {
+    }
+    applyWorldPlayerAgingForSeason(merged.season);
+    if (hasValidLeague) {
       merged.totalRounds = Math.max(1, ...merged.fixtures.map((f) => f.round));
       if (!merged.scorers?.length) {
         merged.scorers = seedLeagueScorers(getClubsByLeague(merged.league), merged.clubId, userName);
@@ -957,10 +1021,22 @@ function creditClubScorer(state: CareerState, clubId: string, goals: number, ski
   }
 }
 
-export function startNextSeason(state: CareerState, userName = 'STRIKER'): void {
+export function startNextSeason(state: CareerState, userName = 'STRIKER', userOvr?: number): void {
+  // If closing an international year where Ballon d'Or was deferred and never computed, compute it now before advancing.
+  if (state.ballonDorSeason !== state.season && state.round > state.totalRounds) {
+    generateSeasonBallonDor(state, userName);
+    if (typeof userOvr === 'number' && state.nxgnSeason !== state.season) {
+      generateSeasonNxgn50(state, userName, userOvr);
+    }
+  }
   state.season += 1;
   state.age = (typeof state.age === 'number' ? state.age : STARTING_PLAYER_AGE) + 1;
+  applyWorldPlayerAgingForSeason(state.season);
   state.rejectedClubIds = [];
+  // Clear NXGN so the new season immediately regenerates it for the updated age/OVR/club
+  state.nxgnRanking = undefined;
+  state.nxgnSeason = undefined;
+  state.nxgnEligible = undefined;
   initLeagueSeason(state, state.clubId, userName);
   const bonuses = getOwnedItemBonuses(state);
   if (bonuses.seasonSpBonus > 0) {
@@ -1254,6 +1330,12 @@ export function recordCareerMatch(
         awards,
       };
       state.pendingSeasonSummary = seasonSummary;
+      const schedIntl = getScheduledInternationalCompetition(state.season);
+      if (!schedIntl || (state.international?.season === state.season && state.international.completed)) {
+        const uName = state.scorers.find((s) => s.isUser)?.name ?? 'STRIKER';
+        generateSeasonBallonDor(state, uName);
+        generateSeasonNxgn50(state, uName, playerOvr);
+      }
       state.history.unshift({
         season: state.season,
         age: state.age,
@@ -1726,4 +1808,239 @@ export function attemptTransfer(
   }
 
   return completeTransferMove(state, offer.club, offer.wageK, offer.signingBonusK, playerOvr, userName, '이적 성공');
+}
+
+/**
+ * Starts or restarts an independent Mini-Swiss Champions League (36 teams, 3 league rounds + Top 16 KO).
+ * Does not touch domestic league fixtures, table, round, or scorers.
+ */
+export function startUclCampaign(state: CareerState): UclState | null {
+  if (!isEuropeanUclLeague(state.league)) {
+    state.ucl = undefined;
+    saveCareerState(state);
+    return null;
+  }
+  const ucl = createUclState(state.season, state.clubId);
+  state.ucl = ucl;
+  saveCareerState(state);
+  return ucl;
+}
+
+/**
+ * Silently ensures European clubs have an active Champions League campaign
+ * (cleaning up non-European clubs like FC Seoul), and automatically starts
+ * Asian Cup / World Cup when the user qualifies for national team call-up.
+ */
+export function ensureAutoCampaigns(
+  state: CareerState,
+  userPosition: 'ST' | 'LW' | 'RW' | 'CAM' | 'CM',
+  userOvr: number
+): void {
+  let changed = false;
+  if (isEuropeanUclLeague(state.league)) {
+    if (!state.ucl || state.ucl.season !== state.season || state.ucl.userClubId !== state.clubId) {
+      state.ucl = createUclState(state.season, state.clubId);
+      changed = true;
+    }
+  } else if (state.ucl) {
+    state.ucl = undefined;
+    changed = true;
+  }
+
+  const scheduledIntl = getScheduledInternationalCompetition(state.season);
+  if (scheduledIntl && (!state.international || state.international.season !== state.season)) {
+    const callUp = isUserCalledUpToNationalTeam(userPosition, userOvr, USER_DEFAULT_NATION_CODE);
+    if (callUp.calledUp) {
+      const intl = createInternationalState(state.season, scheduledIntl, USER_DEFAULT_NATION_CODE);
+      intl.userCalledUp = callUp.calledUp;
+      intl.callUpRank = callUp.rank;
+      intl.callUpCutoff = callUp.cutoff;
+      intl.callUpPoolLabel = callUp.poolLabel;
+      state.international = intl;
+      if (scheduledIntl === 'asian_cup') {
+        state.otherContinental = simulateOtherContinentalCups(state.season);
+      }
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    saveCareerState(state);
+  }
+}
+
+export function awardUclTrophyIfChampion(state: CareerState): boolean {
+  if (!state.ucl || state.ucl.phase !== 'champion') return false;
+  const label = `S${state.ucl.season} UEFA 챔스 우승`;
+  if (!state.trophies.includes(label)) {
+    state.trophies.push(label);
+    state.cashK += 500;
+    state.sp += 2;
+    saveCareerState(state);
+    return true;
+  }
+  return false;
+}
+
+export function startInternationalCampaign(
+  state: CareerState,
+  callUp?: { calledUp: boolean; rank: number; cutoff: number; poolLabel: string }
+): InternationalState | null {
+  const scheduled = getScheduledInternationalCompetition(state.season);
+  if (!scheduled) return null;
+  const intl = createInternationalState(state.season, scheduled, USER_DEFAULT_NATION_CODE);
+  if (callUp) {
+    intl.userCalledUp = callUp.calledUp;
+    intl.callUpRank = callUp.rank;
+    intl.callUpCutoff = callUp.cutoff;
+    intl.callUpPoolLabel = callUp.poolLabel;
+  }
+  state.international = intl;
+  if (scheduled === 'asian_cup') {
+    state.otherContinental = simulateOtherContinentalCups(state.season);
+  }
+  saveCareerState(state);
+  return intl;
+}
+
+export function awardInternationalTrophyIfChampion(state: CareerState): boolean {
+  const intl = state.international;
+  if (!intl || intl.phase !== 'champion') return false;
+  const label =
+    intl.competition === 'world_cup'
+      ? `S${intl.season} FIFA 월드컵 우승`
+      : `S${intl.season} AFC 아시안컵 우승`;
+  if (!state.trophies.includes(label)) {
+    state.trophies.push(label);
+    state.cashK += intl.competition === 'world_cup' ? 800 : 350;
+    state.sp += intl.competition === 'world_cup' ? 3 : 2;
+    saveCareerState(state);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Advances the active off-season international tournament by one round.
+ * Automatically awards trophies and saves state.
+ */
+export function advanceInternationalRound(
+  state: CareerState,
+  userName?: string,
+  userOvr?: number
+): {
+  userResultLabel: string;
+  completed: boolean;
+  ballonDorGenerated: boolean;
+  nxgnGenerated: boolean;
+} | null {
+  if (!state.international || state.international.completed) return null;
+  const res = simulateInternationalRound(state.international);
+  let ballonDorGenerated = false;
+  let nxgnGenerated = false;
+  if (res.completed) {
+    awardInternationalTrophyIfChampion(state);
+    // Only finalize Ballon d'Or / NXGN when the league season has finished so mid-season tournaments
+    // don't lock in partial goals/assists or mid-season league standings.
+    const leagueFinished =
+      Boolean(state.pendingSeasonSummary) ||
+      state.round > state.totalRounds ||
+      state.seasonMatchesPlayed >= state.totalRounds;
+    if (userName && leagueFinished) {
+      generateSeasonBallonDor(state, userName);
+      ballonDorGenerated = true;
+      if (typeof userOvr === 'number') {
+        generateSeasonNxgn50(state, userName, userOvr);
+        nxgnGenerated = true;
+      }
+    }
+  }
+  saveCareerState(state);
+  return { ...res, ballonDorGenerated, nxgnGenerated };
+}
+
+export function generateSeasonBallonDor(state: CareerState, userName: string): BallonDorCandidate[] {
+  const scheduled = getScheduledInternationalCompetition(state.season);
+  if (
+    scheduled === 'asian_cup' &&
+    (!state.otherContinental || state.otherContinental.season !== state.season)
+  ) {
+    state.otherContinental = simulateOtherContinentalCups(state.season);
+  }
+  const userRank = getUserRank(state);
+  const safeRank = userRank > 0 ? userRank : 10;
+  if (!state.globalSeasonSim || state.globalSeasonSim.season !== state.season) {
+    state.globalSeasonSim = createPersistedGlobalSeasonSim(
+      state.season,
+      state.league,
+      state.clubId,
+      safeRank
+    );
+  }
+  const avgRating =
+    state.seasonRatingCount > 0
+      ? state.seasonRatingSum / state.seasonRatingCount
+      : state.ratingCount > 0
+        ? state.ratingSum / state.ratingCount
+        : 6.7;
+  const { ranking, userEntry } = computeBallonDorRanking({
+    userName,
+    userClubId: state.clubId,
+    userLeague: state.league,
+    userLeagueRank: safeRank,
+    userGoals: state.seasonGoals,
+    userAssists: state.seasonAssists,
+    userRating: avgRating,
+    userNationCode: USER_DEFAULT_NATION_CODE,
+    ucl: state.ucl?.season === state.season ? state.ucl : undefined,
+    international: state.international?.season === state.season ? state.international : undefined,
+    otherContinental:
+      state.otherContinental?.season === state.season ? state.otherContinental : undefined,
+    persistedSim: state.globalSeasonSim,
+    topN: 30,
+  });
+  state.ballonDorRanking = ranking;
+  state.ballonDorSeason = state.season;
+  if (userEntry && userEntry.rank === 1) {
+    const label = `S${state.season} 발롱도르 수상`;
+    if (!state.trophies.includes(label)) {
+      state.trophies.push(label);
+    }
+  }
+  saveCareerState(state);
+  return ranking;
+}
+
+export function generateSeasonNxgn50(
+  state: CareerState,
+  userName: string,
+  userOvr: number
+): NxgnEntry[] {
+  const scheduled = getScheduledInternationalCompetition(state.season);
+  if (
+    scheduled === 'asian_cup' &&
+    (!state.otherContinental || state.otherContinental.season !== state.season)
+  ) {
+    state.otherContinental = simulateOtherContinentalCups(state.season);
+  }
+  const avgRating = state.ratingCount > 0 ? state.ratingSum / state.ratingCount : 6.7;
+  const { ranking, eligible } = computeNxgn50Ranking({
+    season: state.season,
+    userName,
+    userClubId: state.clubId,
+    userLeague: state.league,
+    userAge: state.age,
+    userOvr,
+    userCareerGoals: state.careerGoals,
+    userAvgRating: avgRating,
+    userNationCode: USER_DEFAULT_NATION_CODE,
+    international: state.international?.season === state.season ? state.international : undefined,
+    otherContinental:
+      state.otherContinental?.season === state.season ? state.otherContinental : undefined,
+  });
+  state.nxgnRanking = ranking;
+  state.nxgnSeason = state.season;
+  state.nxgnEligible = eligible;
+  saveCareerState(state);
+  return ranking;
 }

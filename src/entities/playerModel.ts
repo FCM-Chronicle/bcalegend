@@ -613,7 +613,6 @@ export function addR15Hair(parent: THREE.Group, style: R15HairStyle, hairMat: TH
     const puff = new THREE.Mesh(SHARED_PLAYER_GEO.hairAfro, hairMat);
     puff.scale.set(0.98, 0.82, 0.96);
     puff.position.set(0, 1.742, -0.024);
-    puff.castShadow = true;
     parent.add(puff);
     return;
   }
@@ -623,21 +622,18 @@ export function addR15Hair(parent: THREE.Group, style: R15HairStyle, hairMat: TH
   cap.scale.set(1.0, 0.60, 1.0);
   cap.position.set(0, 1.698, -0.014);
   cap.rotation.x = -0.24;
-  cap.castShadow = true;
   parent.add(cap);
 
   // Back-only tapered block so hair wraps the back of the head without creeping onto cheeks/eyes
   const back = new THREE.Mesh(SHARED_PLAYER_GEO.hairBack, hairMat);
   back.scale.set(0.96, 0.88, 0.72);
   back.position.set(0, 1.638, -0.118);
-  back.castShadow = true;
   parent.add(back);
 
   if (style === 'short') {
     const top = new THREE.Mesh(SHARED_PLAYER_GEO.hairTopBlock, hairMat);
     top.scale.set(0.98, 0.85, 0.96);
     top.position.set(0, 1.762, -0.008);
-    top.castShadow = true;
     parent.add(top);
     const fringe = new THREE.Mesh(SHARED_PLAYER_GEO.hairFringe, hairMat);
     fringe.scale.set(0.94, 0.62, 0.85);
@@ -659,7 +655,6 @@ export function addR15Hair(parent: THREE.Group, style: R15HairStyle, hairMat: TH
       const sp = new THREE.Mesh(SHARED_PLAYER_GEO.hairSpike, hairMat);
       sp.position.set(sx, sy, sz);
       sp.rotation.set(rx, 0, rz);
-      sp.castShadow = true;
       parent.add(sp);
     }
   } else if (style === 'swept') {
@@ -667,14 +662,12 @@ export function addR15Hair(parent: THREE.Group, style: R15HairStyle, hairMat: TH
     top.scale.set(0.98, 0.96, 1.06);
     top.position.set(0, 1.765, -0.032);
     top.rotation.x = -0.22;
-    top.castShadow = true;
     parent.add(top);
   } else if (style === 'sidepart') {
     const top = new THREE.Mesh(SHARED_PLAYER_GEO.hairTopBlock, hairMat);
     top.scale.set(0.98, 0.92, 0.98);
     top.position.set(0.020, 1.766, -0.004);
     top.rotation.z = -0.10;
-    top.castShadow = true;
     parent.add(top);
     const fringe = new THREE.Mesh(SHARED_PLAYER_GEO.hairFringe, hairMat);
     fringe.scale.set(0.92, 0.60, 0.80);
@@ -688,7 +681,6 @@ export function addR15Hair(parent: THREE.Group, style: R15HairStyle, hairMat: TH
     parent.add(band);
     const bun = new THREE.Mesh(SHARED_PLAYER_GEO.hairBun, hairMat);
     bun.position.set(0, 1.695, -0.188);
-    bun.castShadow = true;
     parent.add(bun);
   }
 }
@@ -790,7 +782,6 @@ export function assembleR15Rig(opts: R15RigOptions): void {
 
     const thighSkin = new THREE.Mesh(SHARED_PLAYER_GEO.thighSkin, skinMat);
     thighSkin.position.y = -0.285;
-    thighSkin.castShadow = true;
     leg.add(thighSkin);
 
     shin.position.set(0, -0.365, 0);
@@ -802,12 +793,10 @@ export function assembleR15Rig(opts: R15RigOptions): void {
     sockBand.position.y = -0.095;
     const calfSock = new THREE.Mesh(SHARED_PLAYER_GEO.calfSock, sockMat);
     calfSock.position.y = -0.23;
-    calfSock.castShadow = true;
 
     // Chunky sporty R15 football cleat seated cleanly at y = -0.425!
     const boot = new THREE.Mesh(SHARED_PLAYER_GEO.boot, bootMat);
     boot.position.set(0, -0.362, 0.045);
-    boot.castShadow = true;
     const sole = new THREE.Mesh(SHARED_PLAYER_GEO.bootSole, soleMat);
     sole.position.set(0, -0.413, 0.045);
     const lace = new THREE.Mesh(SHARED_PLAYER_GEO.bootLace, accentMat);
@@ -839,7 +828,6 @@ export function assembleR15Rig(opts: R15RigOptions): void {
 
     const sleeve = new THREE.Mesh(SHARED_PLAYER_GEO.armSleeve, jerseyMat);
     sleeve.position.y = -0.095;
-    sleeve.castShadow = true;
     arm.add(sleeve);
 
     if (isLeft) {
@@ -856,7 +844,6 @@ export function assembleR15Rig(opts: R15RigOptions): void {
 
     const upperSkin = new THREE.Mesh(SHARED_PLAYER_GEO.armUpperSkin, skinMat);
     upperSkin.position.y = -0.255;
-    upperSkin.castShadow = true;
     arm.add(upperSkin);
 
     if (opts.isCaptain && isLeft && opts.captainMat) {
@@ -869,19 +856,16 @@ export function assembleR15Rig(opts: R15RigOptions): void {
     const elbow = new THREE.Mesh(SHARED_PLAYER_GEO.elbowJoint, skinMat);
     const foreMesh = new THREE.Mesh(SHARED_PLAYER_GEO.foreArm, skinMat);
     foreMesh.position.y = -0.118;
-    foreMesh.castShadow = true;
 
     if (opts.isGk && gloveMat) {
       const strap = new THREE.Mesh(SHARED_PLAYER_GEO.gloveStrap, trimMat);
       strap.position.y = -0.232;
       const gMesh = new THREE.Mesh(SHARED_PLAYER_GEO.glove, gloveMat);
       gMesh.position.y = -0.295;
-      gMesh.castShadow = true;
       fore.add(elbow, foreMesh, strap, gMesh);
     } else {
       const hand = new THREE.Mesh(SHARED_PLAYER_GEO.hand, skinMat);
       hand.position.y = -0.268;
-      hand.castShadow = true;
       fore.add(elbow, foreMesh, hand);
     }
 
