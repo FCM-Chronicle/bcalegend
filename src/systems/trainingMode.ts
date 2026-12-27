@@ -35,6 +35,7 @@ import {
   type PlayerProfile,
 } from '../core/profile';
 import {
+  applyWorldPlayerAgingForSeason,
   getClubById,
   getDefaultRivalClub,
   getLeagueDisplayName,
@@ -48,6 +49,7 @@ import {
   calcMarketValueM,
   calcWageK,
   createInitialCareer,
+  ensureAutoCampaigns,
   formatMoneyK,
   getAgePhaseInfo,
   getRetirementChance,
@@ -70,6 +72,7 @@ import {
   awardInternationalTrophyIfChampion,
   generateSeasonBallonDor,
   generateSeasonNxgn50,
+  startInternationalCampaign,
   startUclCampaign,
   renewCurrentContract,
   saveCareerState,
@@ -107,6 +110,7 @@ import {
   getIntlPhaseLabel,
   getNextUserIntlFixture,
   getOrCreateNationalTeamClub,
+  isUserCalledUpToNationalTeam,
   recordUserIntlMatchResult,
 } from '../core/international';
 
@@ -1408,19 +1412,48 @@ export class TrainingGame {
     }
   }
 
+  startDevInternationalCampaign(competition: 'asian_cup' | 'world_cup'): void {
+    this.activateCheatOvr88();
+    this.career.season = competition === 'asian_cup' ? 2 : 4;
+    this.career.age =
+      competition === 'asian_cup' ? STARTING_PLAYER_AGE + 1 : STARTING_PLAYER_AGE + 3;
+    applyWorldPlayerAgingForSeason(this.career.season);
+    this.career.globalSeasonSim = undefined;
+    this.career.ballonDorRanking = undefined;
+    this.career.ballonDorSeason = undefined;
+    this.career.ballonDorCeremonyShownSeason = undefined;
+    this.career.nxgnRanking = undefined;
+    this.career.nxgnSeason = undefined;
+    this.career.nxgnCeremonyShownSeason = undefined;
+    const check = isUserCalledUpToNationalTeam(
+      this.profile.position,
+      Math.max(88, this.getOvr()),
+      'KOR'
+    );
+    startInternationalCampaign(this.career, { ...check, calledUp: true });
+    saveCareerState(this.career);
+    this.emitHud();
+  }
+
   startIntlMatch(): void {
+    if (!this.career.international || this.career.international.season !== this.career.season) {
+      ensureAutoCampaigns(this.career, this.profile.position, this.getOvr());
+    }
     const intl = this.career.international;
     if (!intl || intl.completed || intl.season !== this.career.season) {
       this.showToast('진행 중인 국가대표 대회가 없습니다.', 'warn', 2.0);
+      this.emitHud();
       return;
     }
     if (intl.userCalledUp === false) {
       this.showToast('이번 대회는 대표팀 미발탁 상태입니다. 시뮬레이션으로 진행하세요.', 'warn', 2.6);
+      this.emitHud();
       return;
     }
     const fix = getNextUserIntlFixture(intl);
     if (!fix) {
       this.showToast('더 이상 남은 대표팀 경기가 없습니다.', 'info', 2.0);
+      this.emitHud();
       return;
     }
     const oppCode = fix.homeCode === intl.userNationCode ? fix.awayCode : fix.homeCode;
@@ -1486,7 +1519,11 @@ export class TrainingGame {
     oppClubIdOverride?: string,
     customLabel?: string
   ): void {
-    this.audio.unlock();
+    try {
+      this.audio.unlock();
+    } catch {
+      /* ignore WebView audio unlock errors */
+    }
     this.setTrainingVisible(false);
     this.lastMatchSummary = null;
     const slotId = getSlotIdForPosition(this.profile.position);
@@ -1513,7 +1550,11 @@ export class TrainingGame {
     this.phase = 'playing';
     this.input.setLookEnabled(true);
     this.input.requestPointerLock();
-    this.audio.startCrowdAmbience();
+    try {
+      this.audio.startCrowdAmbience();
+    } catch {
+      /* ignore WebView audio ambience errors */
+    }
     this.bus.emit('whistle', { kind: 'start' });
     const stadiumLabel = getStadiumTierLabel(this.match.stadium.getTier());
     const subBanner = this.match.preMatchSimText ? ` · ${this.match.preMatchSimText}` : '';
@@ -3049,6 +3090,10 @@ export class TrainingGame {
       this.activeDrill.mode === 'pass' && this.activeDrill.passTargets
         ? this.activeDrill.passTargets[this.passTargetIndex] ?? null
         : null;
+
+    if (this.phase === 'menu') {
+      ensureAutoCampaigns(this.career, this.profile.position, this.getOvr());
+    }
 
     const snapshot: HudSnapshot = {
       phase: this.phase,

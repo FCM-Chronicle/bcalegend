@@ -1023,26 +1023,26 @@ export class MatchModeSystem {
         passer.setActionCooldown(2.4);
       }
       awayCbs.forEach((cb, i) => {
-        cb.pos.set(i === 0 ? -5.8 : 5.8, 0, -29.2);
+        cb.pos.set(i === 0 ? -7.2 : 7.2, 0, -28.8);
         cb.group.position.copy(cb.pos);
-        cb.setActionCooldown(1.05);
+        cb.setActionCooldown(1.25);
       });
       player.reset(ux, uz, 0, -0.08);
       ball.reset(px, pz);
       this.highlightIntroTitle = '침투 1대1 찬스';
-      this.highlightIntroSub = '수비 뒷공간 스루패스! 받아서 바로 마무리하세요';
+      this.highlightIntroSub = '수비 뒷공간 스루패스! 앞 공간으로 달려가 마무리하세요';
       this.highlightMomentTimer = 12.0;
       this.highlightLaunchFn = () => {
         if (passer) passer.triggerKickAnim(0.85);
-        // Always deliver the through ball cleanly into your forward stride without defenders cutting it off!
-        const tx = player.pos.x;
-        const tz = player.pos.z - 2.6;
-        const flightSec = 0.72;
+        // Lead the through ball well ahead into open space so the striker runs onto it clear of defenders!
+        const tx = Math.max(-MATCH_PITCH.HALF_WIDTH + 6, Math.min(MATCH_PITCH.HALF_WIDTH - 6, player.pos.x - side * 1.2));
+        const tz = Math.max(-MATCH_PITCH.HALF_LENGTH + 11.5, player.pos.z - 6.8);
+        const flightSec = 0.84;
         this.currentCarrier = null;
-        this.setPieceProtectTimer = 0.62;
+        this.setPieceProtectTimer = 0.72;
         this.lastKickerAI = passer ?? null;
         this.lastKickerGraceTimer = 0.25;
-        this.launchExactArcBall(ball, px, pz, 0.35, tx, tz, 0.25, flightSec);
+        this.launchExactArcBall(ball, px, pz, 0.35, tx, tz, 0.24, flightSec);
         this.lastPasser = passer ?? null;
         this.lastTouchTeam = 'home';
       };
