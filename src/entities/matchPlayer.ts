@@ -1640,24 +1640,10 @@ export class MatchAIPlayer {
     attackDir: number,
     oppGoalZ: number
   ): MatchActionEvent | null {
-    // 1. User called for pass with `F` -> lead forward into space when making a run!
+    // 1. User called for pass with `F` -> deliver a crisp, punchy pass compensated for turf friction!
     if (this.slot.team === 'home' && ctx.userCalledPass) {
-      const userFwdVel = ctx.userVel.z * attackDir;
-      const distAhead = (ctx.userPos.z - this.pos.z) * attackDir;
-      const hasRoomAhead = Math.abs(ctx.userPos.z + attackDir * 7.0) < MATCH_PITCH.HALF_LENGTH - 5.5;
-      const isThroughCall = hasRoomAhead && (userFwdVel > 1.5 || distAhead > 8.5);
-      const leadSec = isThroughCall ? 0.62 : 0.32;
-      const fwdSpace = isThroughCall
-        ? Math.min(7.2, Math.max(3.8, 3.0 + Math.max(0, userFwdVel) * 0.55))
-        : 0.8;
-      const leadX = Math.max(
-        -MATCH_PITCH.HALF_WIDTH + 4,
-        Math.min(MATCH_PITCH.HALF_WIDTH - 4, ctx.userPos.x + ctx.userVel.x * leadSec)
-      );
-      const leadZ = Math.max(
-        -MATCH_PITCH.HALF_LENGTH + 8.5,
-        Math.min(MATCH_PITCH.HALF_LENGTH - 8.5, ctx.userPos.z + ctx.userVel.z * leadSec + attackDir * fwdSpace)
-      );
+      const leadX = ctx.userPos.x + ctx.userVel.x * 0.32;
+      const leadZ = ctx.userPos.z + ctx.userVel.z * 0.32 - 0.35;
       const px = leadX - ball.pos.x;
       const pz = leadZ - ball.pos.z;
       const pd = Math.hypot(px, pz) || 1;
@@ -1679,18 +1665,18 @@ export class MatchAIPlayer {
         let passSpeed: number;
         let liftY: number;
         if (useLoft) {
-          // Ballistic loft pass that lands ahead of the user's stride!
+          // Ballistic loft pass that lands near user's stride!
           passSpeed = Math.min(BALL.MAX_SPEED - 2, Math.max(20.5, pd * 0.92 + 9.0)) * passScale;
           liftY = Math.min(8.6, Math.max(4.6, 3.6 + pd * 0.16));
         } else {
-          // Crisp ground pass targeting ~10.8 m/s arrival speed into the user's path!
-          passSpeed = Math.min(BALL.MAX_SPEED - 1, Math.max(21.5, 10.8 + k * pd)) * passScale;
+          // Crisp ground pass targeting ~10.5 m/s arrival speed right at user's feet!
+          passSpeed = Math.min(BALL.MAX_SPEED - 1, Math.max(21.5, 10.5 + k * pd)) * passScale;
           liftY = 0.22;
         }
         ball.kick(px / pd, pz / pd, passSpeed, liftY, ball.pos, false, ctx.elapsedTotal, 0);
         this.triggerKickAnim(0.5);
         this.actionCooldown = 0.68;
-        return { kind: 'pass', team: this.slot.team, speed: passSpeed, toUser: true, isThrough: isThroughCall || pd > 16 };
+        return { kind: 'pass', team: this.slot.team, speed: passSpeed, toUser: true, isThrough: pd > 16 };
       }
     }
 
