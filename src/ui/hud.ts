@@ -204,6 +204,8 @@ export class GameHud {
   private staminaWrap!: HTMLElement;
   private staminaFill!: HTMLElement;
   private ballArrow!: HTMLElement;
+  private threatIndicators!: HTMLElement;
+  private threatArcEls: HTMLElement[] = [];
   private crosshair!: HTMLElement;
   private toastEl!: HTMLElement;
   private celebHud!: HTMLElement;
@@ -404,6 +406,10 @@ export class GameHud {
         </div>
 
         <div id="crosshair" class="crosshair"></div>
+
+        <div id="threat-indicators" class="threat-indicators" aria-hidden="true">
+          <div class="threat-arc hidden"><svg viewBox="0 0 64 26" class="threat-arc-svg"><path d="M2 23 Q20 11 32 2 Q44 11 62 23 Q32 10 2 23 Z" fill="currentColor" /></svg></div>
+        </div>
 
         <div id="charge-wrap" class="charge-wrap hidden">
           <div class="charge-track">
@@ -891,6 +897,10 @@ export class GameHud {
     this.staminaWrap = this.root.querySelector('#stamina-wrap')!;
     this.staminaFill = this.root.querySelector('#stamina-fill')!;
     this.ballArrow = this.root.querySelector('#ball-arrow')!;
+    this.threatIndicators = this.root.querySelector('#threat-indicators')!;
+    this.threatArcEls = Array.from(
+      this.threatIndicators.querySelectorAll<HTMLElement>('.threat-arc')
+    );
     this.crosshair = this.root.querySelector('#crosshair')!;
     this.toastEl = this.root.querySelector('#toast')!;
     this.celebHud = this.root.querySelector('#celeb-hud')!;
@@ -3638,6 +3648,9 @@ export class GameHud {
       chevron.style.transform = `rotate(${angle}rad)`;
     }
 
+    // Radial proximity / threat direction indicators (FPS damage-indicator style)
+    this.updateThreatIndicators(s);
+
     // Toast notification
     if (s.toastMessage) {
       this.toastEl.textContent = s.toastMessage;
@@ -3653,6 +3666,59 @@ export class GameHud {
       this.lastRadarDrawAt = radarNow;
       this.drawRadar(s);
     }
+  }
+
+  private updateThreatIndicators(s: HudSnapshot): void {
+    const ms = s.matchState;
+    const el = this.threatArcEls[0];
+    if (!el) return;
+    const active =
+      s.phase === 'playing' &&
+      Boolean(ms) &&
+      ms!.postGoalStage !== 'celebration' &&
+      ms!.postGoalStage !== 'replay' &&
+      !ms!.halftime &&
+      !ms!.finished;
+
+    if (!active || !ms) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    const MAX_DIST = 12.0;
+    const DANGER_DIST = 3.0;
+    const fwdX = -Math.sin(s.playerYaw);
+    const fwdZ = -Math.cos(s.playerYaw);
+    const rightX = Math.cos(s.playerYaw);
+    const rightZ = -Math.sin(s.playerYaw);
+
+    let closestDist = MAX_DIST + 1;
+    let closestAngle = 0;
+    for (const p of ms.players) {
+      if (p.team !== 'away') continue;
+      const dx = p.x - s.playerX;
+      const dz = p.z - s.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.05 || dist > MAX_DIST || dist >= closestDist) continue;
+      closestDist = dist;
+      const localForward = dx * fwdX + dz * fwdZ;
+      const localRight = dx * rightX + dz * rightZ;
+      closestAngle = Math.atan2(localRight, localForward);
+    }
+
+    if (closestDist > MAX_DIST) {
+      el.classList.add('hidden');
+      return;
+    }
+
+    const radius = Math.max(58, Math.min(92, Math.min(window.innerWidth, window.innerHeight) * 0.14));
+    const t = Math.max(0, Math.min(1, (MAX_DIST - closestDist) / (MAX_DIST - 2.2)));
+    const opacity = (0.28 + t * 0.72).toFixed(2);
+    const scale = (0.85 + t * 0.35).toFixed(2);
+    el.classList.remove('hidden');
+    el.classList.toggle('danger', closestDist <= DANGER_DIST);
+    el.style.opacity = opacity;
+    el.style.transform = `translate(-50%, -50%) rotate(${closestAngle}rad) translateY(-${radius}px) scale(${scale})`;
   }
 
   private drawRadar(s: HudSnapshot): void {
