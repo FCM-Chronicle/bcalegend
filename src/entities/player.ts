@@ -327,7 +327,7 @@ export class PlayerController {
 
     if (allowMove) {
       const baseSpeed = this.isSprinting ? PLAYER.SPRINT_SPEED : PLAYER.WALK_SPEED;
-      const boostFactor = boosting ? 1.32 : 1.0;
+      const boostFactor = boosting ? 1.06 : 1.0;
       const targetSpeed =
         baseSpeed * statBonus * boostFactor * fatigueFactor * (this.isShielding ? 0.56 : 1.0) * (hasBall && !boosting ? PLAYER.DRIBBLE_SPEED_FACTOR : 1.0);
       const wishX = this.forwardVec.x * input.forward + this.rightVec.x * input.right;

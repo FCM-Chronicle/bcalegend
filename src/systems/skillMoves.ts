@@ -25,7 +25,7 @@ export const SKILL_MOVES: SkillMoveMeta[] = [
     shortName: '룰렛',
     duration: 0.48,
     cooldown: 0.3,
-    staminaCost: 0.23,
+    staminaCost: 0.15,
     styleXp: 15,
   },
   {
@@ -35,8 +35,8 @@ export const SKILL_MOVES: SkillMoveMeta[] = [
     name: '라 크로케타 (La Croqueta)',
     shortName: '크로케타',
     duration: 0.38,
-    cooldown: 0.24,
-    staminaCost: 0.2,
+    cooldown: 0.34,
+    staminaCost: 0.24,
     styleXp: 12,
   },
   {
@@ -47,7 +47,7 @@ export const SKILL_MOVES: SkillMoveMeta[] = [
     shortName: '플립플랩',
     duration: 0.44,
     cooldown: 0.28,
-    staminaCost: 0.22,
+    staminaCost: 0.2,
     styleXp: 16,
   },
   {
@@ -58,7 +58,7 @@ export const SKILL_MOVES: SkillMoveMeta[] = [
     shortName: '호날두 촙',
     duration: 0.42,
     cooldown: 0.28,
-    staminaCost: 0.22,
+    staminaCost: 0.2,
     styleXp: 16,
   },
   {
@@ -69,7 +69,7 @@ export const SKILL_MOVES: SkillMoveMeta[] = [
     shortName: '레인보우',
     duration: 0.54,
     cooldown: 0.45,
-    staminaCost: 0.28,
+    staminaCost: 0.18,
     styleXp: 20,
   },
   {
@@ -80,7 +80,7 @@ export const SKILL_MOVES: SkillMoveMeta[] = [
     shortName: '치달',
     duration: 0.4,
     cooldown: 0.45,
-    staminaCost: 0.32,
+    staminaCost: 0.36,
     styleXp: 14,
   },
   {
@@ -222,18 +222,18 @@ export class SkillMoveSystem {
 
     player.stamina = Math.max(0, player.stamina - meta.staminaCost);
 
-    // 치달 (Knock-on Sprint) is instant: punch ball forward and immediately give free-steering speed boost!
+    // 치달 (Knock-on Sprint) is instant: punch ball far forward and sprint to chase it!
     if (id === 'knock_on') {
-      const speed = sprinting ? 14.2 : 12.2;
+      const speed = sprinting ? 13.8 : 11.8;
       const diag = Math.abs(strafeRight) > 0.2 ? strafeRight * 0.22 : 0;
       const dx = this.fwd.x + this.right.x * diag;
       const dz = this.fwd.z + this.right.z * diag;
       const dl = Math.hypot(dx, dz) || 1;
       ball.vel.set((dx / dl) * speed, 0.45, (dz / dl) * speed);
       ball.spin.set((dz / dl) * 9, 0, -(dx / dl) * 9);
-      ball.kickCooldown = 0.28;
-      player.triggerSpeedBoost(sprinting ? 1.85 : 1.55);
-      player.triggerKickAnim(0.45);
+      ball.kickCooldown = 0.55;
+      player.triggerSpeedBoost(sprinting ? 1.05 : 0.9);
+      player.triggerKickAnim(0.5);
       this.cooldownTimer = meta.cooldown;
       return { ok: true, meta };
     }
