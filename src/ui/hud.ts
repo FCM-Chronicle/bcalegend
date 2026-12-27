@@ -9,15 +9,11 @@ import {
   getIntlPhaseLabel,
   getNationByCode,
   getNextUserIntlFixture,
-  isUserCalledUpToNationalTeam,
 } from '../core/international';
 import {
   advanceInternationalRound,
-  ensureAutoCampaigns,
   generateSeasonBallonDor,
   saveCareerState,
-  startInternationalCampaign,
-  STARTING_PLAYER_AGE,
 } from '../core/career';
 import type { BallonDorCandidate, NxgnEntry } from '../core/ballondor';
 import {
@@ -34,7 +30,6 @@ import { DRILLS } from '../data/drills';
 import { SKILL_MOVES } from '../systems/skillMoves';
 import {
   ALL_LEAGUES,
-  applyWorldPlayerAgingForSeason,
   getClubById,
   getClubsByLeague,
   getClubStarsLabel,
@@ -79,6 +74,7 @@ interface HudCallbacks {
   onStartUcl: () => void;
   onStartUclMatch: () => void;
   onStartIntlMatch: () => void;
+  onDevStartIntl: (comp: 'asian_cup' | 'world_cup') => void;
   onPlayBallonDor3D: (winnerName: string, clubId: string, season: number, subtitle: string) => void;
   onPlayNxgn3D: (name: string, clubId: string, season: number, rank: number, age: number, ovr: number) => void;
   onSetMatchPlayStyle: (style: MatchPlayStyle) => void;
@@ -1193,48 +1189,14 @@ export class GameHud {
       }
     });
     this.root.querySelector('#btn-dev-asian-cup')?.addEventListener('click', () => {
-      const snap = this.latestSnapshot;
-      if (!snap?.career) return;
-      this.callbacks.onCheatOvr88();
-      snap.career.season = 2; // 2028년 1월 AFC 아시안컵
-      snap.career.age = STARTING_PLAYER_AGE + 1;
-      applyWorldPlayerAgingForSeason(snap.career.season);
-      snap.career.globalSeasonSim = undefined;
-      snap.career.ballonDorRanking = undefined;
-      snap.career.ballonDorSeason = undefined;
-      snap.career.ballonDorCeremonyShownSeason = undefined;
-      snap.career.nxgnRanking = undefined;
-      snap.career.nxgnSeason = undefined;
-      snap.career.nxgnCeremonyShownSeason = undefined;
-      const pos = this.latestProfile?.position ?? 'ST';
-      const check = isUserCalledUpToNationalTeam(pos, Math.max(88, calcOvr(snap.stats)), 'KOR');
-      startInternationalCampaign(snap.career, { ...check, calledUp: true });
-      saveCareerState(snap.career);
       this.root.querySelector('#dev-overlay')?.classList.add('hidden');
       this.lastHubKey = '';
-      this.update(this.latestSnapshot ?? snap);
+      this.callbacks.onDevStartIntl('asian_cup');
     });
     this.root.querySelector('#btn-dev-world-cup')?.addEventListener('click', () => {
-      const snap = this.latestSnapshot;
-      if (!snap?.career) return;
-      this.callbacks.onCheatOvr88();
-      snap.career.season = 4; // 2030년 1월 FIFA 월드컵
-      snap.career.age = STARTING_PLAYER_AGE + 3;
-      applyWorldPlayerAgingForSeason(snap.career.season);
-      snap.career.globalSeasonSim = undefined;
-      snap.career.ballonDorRanking = undefined;
-      snap.career.ballonDorSeason = undefined;
-      snap.career.ballonDorCeremonyShownSeason = undefined;
-      snap.career.nxgnRanking = undefined;
-      snap.career.nxgnSeason = undefined;
-      snap.career.nxgnCeremonyShownSeason = undefined;
-      const pos = this.latestProfile?.position ?? 'ST';
-      const check = isUserCalledUpToNationalTeam(pos, Math.max(88, calcOvr(snap.stats)), 'KOR');
-      startInternationalCampaign(snap.career, { ...check, calledUp: true });
-      saveCareerState(snap.career);
       this.root.querySelector('#dev-overlay')?.classList.add('hidden');
       this.lastHubKey = '';
-      this.update(this.latestSnapshot ?? snap);
+      this.callbacks.onDevStartIntl('world_cup');
     });
     this.root.querySelector('#btn-dev-age-plus')?.addEventListener('click', () => {
       this.callbacks.onDevBumpAge(1);
@@ -2254,7 +2216,6 @@ export class GameHud {
 
     // 1. HOME PANEL
     if (this.activeHubTab === 'home') {
-      ensureAutoCampaigns(c, this.latestProfile?.position ?? 'ST', ovr);
       const homeBody = this.root.querySelector('#hub-home-body')!;
       let heroHtml = '';
       const roleInfo = getSquadRoleInfo(c, ovr);

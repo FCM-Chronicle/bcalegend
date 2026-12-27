@@ -25,6 +25,7 @@ function bootstrap(): void {
     onStartUcl: () => game!.startUcl(),
     onStartUclMatch: () => game!.startUclMatch((proceed) => hud!.playUclIntroVideo(proceed)),
     onStartIntlMatch: () => game!.startIntlMatch(),
+    onDevStartIntl: (comp) => game!.startDevInternationalCampaign(comp),
     onPlayBallonDor3D: (winnerName, clubId, season, subtitle) =>
       game!.playBallonDor3DCutscene(winnerName, clubId, season, subtitle),
     onPlayNxgn3D: (name, clubId, season, rank, age, ovr) =>
