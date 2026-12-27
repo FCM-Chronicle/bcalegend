@@ -363,12 +363,20 @@ export class GoalkeeperAI {
         Math.abs(dz) <= 0.7 + BALL.RADIUS &&
         ball.pos.y <= reachY + BALL.RADIUS
       ) {
-        const outDirX = dx >= 0 ? 1 : -1;
+        const baseDirX = dx !== 0 ? Math.sign(dx) : Math.random() < 0.5 ? 1 : -1;
+        const roll = Math.random();
+        // Mix impact-side parry, central short spill, and opposite-side deflection
+        const outDirX =
+          roll < 0.25
+            ? (Math.random() - 0.5) * 0.9
+            : roll < 0.52
+              ? -baseDirX * (0.4 + Math.random() * 0.75)
+              : baseDirX * (0.35 + Math.random() * 0.85);
         ball.pos.z = this.pos.z + 0.52;
-        ball.vel.x = outDirX * Math.max(5.5, impactSpeed * 0.38);
-        ball.vel.z = Math.max(5.5, impactSpeed * 0.42);
-        ball.vel.y = Math.max(2.2, Math.min(5.5, Math.abs(ball.vel.y) * 0.55 + 1.8));
-        ball.spin.y *= 0.25;
+        ball.vel.x = outDirX * Math.max(4.5, impactSpeed * (0.28 + Math.random() * 0.24));
+        ball.vel.z = Math.max(4.0, impactSpeed * (0.28 + Math.random() * 0.26));
+        ball.vel.y = Math.max(1.8, Math.min(6.2, Math.abs(ball.vel.y) * 0.45 + 1.4 + Math.random() * 2.4));
+        ball.spin.y *= 0.2 + Math.random() * 0.3;
         this.saveCooldown = 0.5;
         return { saved: true, speed: impactSpeed };
       }

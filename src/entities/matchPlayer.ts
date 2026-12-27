@@ -1526,20 +1526,20 @@ export class MatchAIPlayer {
             ? Math.max(effectiveLine - 0.15, Math.max(-49.0, desiredZ))
             : Math.min(effectiveLine + 0.15, Math.min(49.0, desiredZ));
         shiftZ = targetRunZ - this.slot.z;
-        widthScale = 1.06;
+        widthScale = 0.86;
       } else if (this.slot.role === 'MF') {
-        // Midfielders crash aggressively into the box & half-spaces!
-        const mfRunZ = ball.pos.z + attackDir * 22;
-        shiftZ = Math.max(-46, Math.min(46, mfRunZ)) - this.slot.z;
-        widthScale = 0.98;
+        // Midfielders crash aggressively into the box & half-spaces for attacking overload!
+        const mfRunZ = ball.pos.z + attackDir * 25;
+        shiftZ = Math.max(-47, Math.min(47, mfRunZ)) - this.slot.z;
+        widthScale = 0.78;
       } else if (Math.abs(this.slot.x) > 16) {
         // Fullbacks overlap aggressively down the touchlines!
-        shiftZ = ball.pos.z * 0.72 + attackDir * 18;
-        widthScale = 1.08;
+        shiftZ = ball.pos.z * 0.76 + attackDir * 20;
+        widthScale = 0.98;
       } else {
         // CBs push higher to sustain attacking pressure
-        shiftZ = ball.pos.z * 0.52 + attackDir * 11;
-        widthScale = 0.9;
+        shiftZ = ball.pos.z * 0.56 + attackDir * 13;
+        widthScale = 0.85;
       }
     } else if (oppHasBall) {
       // Disciplined synchronized flat back-4 line + high-staying FWs + compact MF screen!
@@ -1708,7 +1708,7 @@ export class MatchAIPlayer {
     const isHomeTeam = this.slot.team === 'home';
     const distToGoal = Math.hypot(ball.pos.x, oppGoalZ - ball.pos.z);
     const maxShotRange = isHomeTeam
-      ? Math.min(20.5, 17.5 + tacShoot * 0.4)
+      ? Math.min(22.5, 19.5 + tacShoot * 0.5)
       : Math.min(25.5, 22.0 + tacShoot * 0.65);
     if (distToGoal < maxShotRange && Math.abs(ball.pos.x) < 20.0 && this.decisionTimer <= 0) {
       const oppGk = oppTeam.find((o) => o.slot.role === 'GK');
@@ -1719,7 +1719,7 @@ export class MatchAIPlayer {
       const farCorner = (gkX >= 0 ? -2.95 : 2.95) + rushErr;
       const nearCorner = (gkX >= 0 ? 2.65 : -2.65) + rushErr;
 
-      const blockWidth = isHomeTeam ? 1.1 : 0.58;
+      const blockWidth = isHomeTeam ? 0.78 : 0.58;
       const isLaneBlocked = (cornerX: number) => {
         for (const o of oppTeam) {
           if (o.slot.role === 'GK' || o.isStunned) continue;
@@ -1806,7 +1806,8 @@ export class MatchAIPlayer {
           if (leadDist < 5.0 || leadDist > 42) continue;
 
           const gain = (tz - this.pos.z) * attackDir;
-          if (gain < (underPressure ? -6 : -1.5)) continue;
+          // Allow safe recycling / lateral switches instead of forcing blind dribbles into defenders
+          if (gain < (underPressure ? -16 : -10)) continue;
 
           let minLaneClear = 99;
           for (const o of oppTeam) {
@@ -1815,7 +1816,7 @@ export class MatchAIPlayer {
             if (ld < minLaneClear) minLaneClear = ld;
           }
           const rareLongChip = !cand.isThrough && leadDist > 28 && Math.random() < 0.2;
-          if (minLaneClear < (cand.isThrough ? 1.45 : 1.55) && !rareLongChip) continue;
+          if (minLaneClear < (cand.isThrough ? 1.25 : 1.3) && !rareLongChip) continue;
 
           let recOpen = 99;
           for (const o of oppTeam) {
@@ -1857,9 +1858,20 @@ export class MatchAIPlayer {
       const crossBias = ctx.teamTactics?.crossBias ?? 0.25;
       const isWideFinalThird = Math.abs(this.pos.x) > 15 && (oppGoalZ - this.pos.z) * attackDir > 0 && Math.abs(oppGoalZ - this.pos.z) < 30;
       if (isWideFinalThird && Math.random() < crossBias * 0.65 && this.holdTime > 0.2) {
-        // Whipped aerial cross into the box toward striker/user!
-        const cx = this.slot.team === 'home' ? ctx.userPos.x * 0.65 : (Math.random() - 0.5) * 7;
-        const cz = oppGoalZ - attackDir * (8.5 + Math.random() * 5.0);
+        // Whipped aerial cross aimed at an actual attacker in/near the box!
+        const boxTarget = myTeam
+          .filter((m) => m !== this && (m.slot.role === 'FW' || m.slot.role === 'MF'))
+          .sort((a, b) => Math.abs(oppGoalZ - a.pos.z) - Math.abs(oppGoalZ - b.pos.z))[0];
+        const cx =
+          this.slot.team === 'home'
+            ? ctx.userPos.x * 0.65
+            : boxTarget
+              ? boxTarget.pos.x + boxTarget.vel.x * 0.45
+              : (Math.random() - 0.5) * 7;
+        const cz =
+          boxTarget && this.slot.team !== 'home'
+            ? boxTarget.pos.z + boxTarget.vel.z * 0.45
+            : oppGoalZ - attackDir * (8.5 + Math.random() * 5.0);
         const px = cx - ball.pos.x;
         const pz = cz - ball.pos.z;
         const pd = Math.hypot(px, pz) || 1;
@@ -2164,18 +2176,56 @@ export class MatchAIPlayer {
     const reachY = this.diveTimer > 0 ? 2.18 + gkSkill * 0.16 : 1.92 + gkSkill * 0.1;
     if (!movingAway && this.actionCooldown <= 0 && Math.abs(dx) <= reachX && Math.abs(dz) <= 0.85 && ball.pos.y <= reachY) {
       const myTeam = this.slot.team === 'home' ? ctx.homePlayers : ctx.awayPlayers;
-      const openWide = myTeam
-        .filter((p) => p.slot.role === 'DF' || p.slot.role === 'MF')
-        .sort((a, b) => Math.abs(b.pos.x) - Math.abs(a.pos.x))[0];
+      const roll = Math.random();
+      const speedScale = Math.max(0.75, Math.min(1.25, impactSpeed / 22));
+      const baseSide = dx !== 0 ? Math.sign(dx) : Math.random() < 0.5 ? 1 : -1;
+      // Vary parry side: sometimes matches impact side, sometimes crosses back or deflects opposite
+      const parrySide =
+        this.diveTimer > 0 && Math.random() < 0.35
+          ? this.diveDir >= 0 ? 1 : -1
+          : Math.random() < 0.32
+            ? -baseSide
+            : baseSide;
 
-      if (openWide && Math.random() < 0.75) {
-        const px = openWide.pos.x - ball.pos.x;
-        const pz = openWide.pos.z - ball.pos.z;
-        const pd = Math.hypot(px, pz) || 1;
-        ball.kick(px / pd, pz / pd, 21.5, 2.4, ball.pos, false, ctx.elapsedTotal, 0);
+      if (roll < 0.28) {
+        // Short spill / second ball dropped into the box with varied horizontal angle
+        const spillX = (Math.random() - 0.5) * 1.1;
+        const spillZ = outward * (0.65 + Math.random() * 0.35);
+        const spillSpeed = (7.5 + Math.random() * 6.5) * speedScale;
+        const spillLift = 1.6 + Math.random() * 2.2;
+        ball.kick(spillX, spillZ, spillSpeed, spillLift, ball.pos, false, ctx.elapsedTotal, (Math.random() - 0.5) * 1.2);
+      } else if (roll < 0.58) {
+        // Angled parry/punch to either side (not locked strictly to dx sign)
+        const clearX = parrySide * (0.35 + Math.random() * 0.85);
+        const clearZ = outward * (0.45 + Math.random() * 0.55);
+        const clearSpeed = (12.5 + Math.random() * 10.5) * speedScale;
+        const clearLift = 2.4 + Math.random() * 3.2;
+        ball.kick(clearX, clearZ, clearSpeed, clearLift, ball.pos, false, ctx.elapsedTotal, (Math.random() - 0.5) * 1.8);
+      } else if (roll < 0.84) {
+        // Controlled parry toward a random open DF/MF (not always the single widest player)
+        const candidates = myTeam
+          .filter((p) => p.slot.role === 'DF' || p.slot.role === 'MF')
+          .sort((a, b) => Math.abs(b.pos.x) - Math.abs(a.pos.x))
+          .slice(0, 4);
+        const target = candidates[Math.floor(Math.random() * candidates.length)];
+        if (target) {
+          const px = target.pos.x - ball.pos.x + (Math.random() - 0.5) * 5.0;
+          const pz = target.pos.z - ball.pos.z + (Math.random() - 0.5) * 4.0;
+          const pd = Math.hypot(px, pz) || 1;
+          const passSpeed = (14.5 + Math.random() * 8.5) * speedScale;
+          const passLift = 1.8 + Math.random() * 2.0;
+          ball.kick(px / pd, pz / pd, passSpeed, passLift, ball.pos, false, ctx.elapsedTotal, 0);
+        } else {
+          const clearX = parrySide * (0.3 + Math.random() * 0.7);
+          ball.kick(clearX, outward, 14 + Math.random() * 8, 2.5 + Math.random() * 2.8, ball.pos, false, ctx.elapsedTotal, 0);
+        }
       } else {
-        const clearX = (dx >= 0 ? 1 : -1) * (0.45 + Math.random() * 0.3);
-        ball.kick(clearX, outward, 20.5, 4.2, ball.pos, false, ctx.elapsedTotal, 0);
+        // High tipped deflection / looping rebound
+        const highX = (Math.random() - 0.5) * 1.4;
+        const highZ = outward * (0.4 + Math.random() * 0.6);
+        const highSpeed = (9.5 + Math.random() * 7.5) * speedScale;
+        const highLift = 4.6 + Math.random() * 2.8;
+        ball.kick(highX, highZ, highSpeed, highLift, ball.pos, false, ctx.elapsedTotal, (Math.random() - 0.5) * 1.4);
       }
       this.actionCooldown = 0.72;
       this.gkReactionTimer = 0;
