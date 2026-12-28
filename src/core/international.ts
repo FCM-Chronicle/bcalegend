@@ -1,5 +1,6 @@
 import {
   ALL_CLUBS,
+  getAppliedAgingSeason,
   registerExtraClub,
   type RealClub,
   type RealPlayer,
@@ -967,6 +968,7 @@ const NATION_KITS: Record<
 };
 
 const NATIONAL_SQUAD_CACHE = new Map<string, RealClub>();
+let cachedAgingSeason = -1;
 
 function makeFillerPlayer(code: string, teamName: string, pos: string, ovr: number, idx: number): RealPlayer {
   const safeOvr = Math.max(60, Math.min(86, Math.round(ovr)));
@@ -995,6 +997,11 @@ function makeFillerPlayer(code: string, teamName: string, pos: string, ovr: numb
  * pulling real matching-nationality players from `clubs.json` first and filling gaps.
  */
 export function getOrCreateNationalTeamClub(code: string): RealClub {
+  const currentAgingSeason = getAppliedAgingSeason();
+  if (cachedAgingSeason !== currentAgingSeason) {
+    NATIONAL_SQUAD_CACHE.clear();
+    cachedAgingSeason = currentAgingSeason;
+  }
   const cached = NATIONAL_SQUAD_CACHE.get(code);
   if (cached) {
     registerExtraClub(cached);
