@@ -158,28 +158,28 @@ const REGEN_LAST_KO = ['김', '이', '박', '최', '정', '강', '조', '윤', '
 const REGEN_FIRST_INTL = ['Lucas', 'Mateo', 'Leo', 'Hugo', 'Noah', 'Enzo', 'Marco', 'Liam', 'Diego', 'Kai', 'Theo', 'Milan', 'Rafa', 'Davi', 'Alex', 'Julian'];
 const REGEN_LAST_INTL = ['Silva', 'Santos', 'Rossi', 'Muller', 'Garcia', 'Lopez', 'Costa', 'Meyer', 'Novak', 'Kovac', 'Moreau', 'Weber', 'Alvarez', 'Reyes', 'Ferreira', 'Bauer'];
 
-/** Computes a realistic individual potential ceiling so not every player reaches max OVR. */
+/** Computes a realistic individual potential ceiling so club OVRs stay balanced without runaway inflation or deflation. */
 function rollPotentialCap(seed: string, currentOvr: number, baseAge: number, baseClubOvr: number): number {
   const tier = hash01(`${seed}|potTier`);
   const jitter = hash01(`${seed}|potJit`);
 
   if (baseAge <= 23) {
-    // 15% limited/bust, 45% normal/squad, 28% strong starter, 12% star
+    // 15% limited/bust, 40% normal/squad, 30% strong starter, 15% star
     if (tier < 0.15) {
-      return Math.min(93, Math.max(currentOvr + 1, Math.min(currentOvr + 4, baseClubOvr - 5 + Math.round(jitter * 3))));
+      return Math.min(93, Math.max(currentOvr + 1, Math.min(currentOvr + 5, baseClubOvr - 3 + Math.round(jitter * 2))));
     }
-    if (tier < 0.60) {
-      return Math.min(94, Math.max(currentOvr + 3, Math.min(currentOvr + 7, baseClubOvr - 2 + Math.round(jitter * 3))));
+    if (tier < 0.55) {
+      return Math.min(95, Math.max(currentOvr + 3, Math.min(currentOvr + 8, baseClubOvr - 1 + Math.round(jitter * 3))));
     }
-    if (tier < 0.88) {
-      return Math.min(95, Math.max(currentOvr + 5, Math.min(currentOvr + 10, baseClubOvr + Math.round(jitter * 2))));
+    if (tier < 0.85) {
+      return Math.min(95, Math.max(currentOvr + 5, Math.min(currentOvr + 11, baseClubOvr + 1 + Math.round(jitter * 2))));
     }
-    return Math.min(96, Math.max(currentOvr + 7, Math.min(currentOvr + 13, baseClubOvr + 2 + Math.round(jitter * 3))));
+    return Math.min(96, Math.max(currentOvr + 7, Math.min(currentOvr + 14, baseClubOvr + 3 + Math.round(jitter * 3))));
   }
 
   // Older/prime players: modest remaining upside
-  if (tier < 0.45) return currentOvr;
-  if (tier < 0.82) return Math.min(95, currentOvr + 1);
+  if (tier < 0.40) return currentOvr;
+  if (tier < 0.80) return Math.min(95, currentOvr + 1);
   return Math.min(96, currentOvr + 2);
 }
 
@@ -196,7 +196,7 @@ function makeRegenPlayer(
   const r2 = hash01(`${seed}|2`);
   const r3 = hash01(`${seed}|3`);
   const r4 = hash01(`${seed}|4`);
-  const growthPace = 0.6 + hash01(`${seed}|pace`) * 0.55; // some develop faster, some plateau early
+  const growthPace = 0.78 + hash01(`${seed}|pace`) * 0.48; // balanced variance without stalling everyone
 
   const isKo = retiredBase.nationality.toLowerCase().includes('korea');
   const firstName = isKo
@@ -215,20 +215,19 @@ function makeRegenPlayer(
   const isDef = ['CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM'].includes(retiredBase.position);
   const isAtt = ['ST', 'CF', 'LW', 'RW'].includes(retiredBase.position);
 
-  // Debut noticeably below club average so they have to earn a spot
-  const debutOvr = clampStat(baseClubOvr - 12 + Math.round(r4 * 6), 54, 81);
+  // Debut below club average, then grow steadily to take over from declining veterans
+  const debutOvr = clampStat(baseClubOvr - 9 + Math.round(r4 * 5), 56, 83);
   const tier = hash01(`${seed}|potTier`);
   const jitter = hash01(`${seed}|potJit`);
-  // Balanced regen potential distribution so club OVR stays anchored (no runaway inflation!)
   const maxGrowthOvr = Math.min(
     95,
-    tier < 0.2
-      ? baseClubOvr - 6 + Math.round(jitter * 3)
-      : tier < 0.65
-        ? baseClubOvr - 2 + Math.round(jitter * 3)
-        : tier < 0.9
-          ? baseClubOvr + 1 + Math.round(jitter * 2)
-          : baseClubOvr + 3 + Math.round(jitter * 2)
+    tier < 0.15
+      ? baseClubOvr - 4 + Math.round(jitter * 2)
+      : tier < 0.55
+        ? baseClubOvr - 1 + Math.round(jitter * 3)
+        : tier < 0.85
+          ? baseClubOvr + 1 + Math.round(jitter * 3)
+          : baseClubOvr + 4 + Math.round(jitter * 2)
   );
 
   let ovr = debutOvr;
@@ -238,15 +237,15 @@ function makeRegenPlayer(
     const gr = hash01(`${seed}|g|${dy}`);
     const eff = gr / growthPace;
     if (a <= 20) {
-      const gain = eff < 0.25 ? 3 : eff < 0.7 ? 2 : eff < 1.15 ? 1 : 0;
+      const gain = eff < 0.35 ? 3 : eff < 0.8 ? 2 : 1;
       ovr = Math.min(maxGrowthOvr, ovr + gain);
     } else if (a <= 23) {
-      const gain = eff < 0.35 ? 2 : eff < 0.85 ? 1 : 0;
+      const gain = eff < 0.45 ? 2 : eff < 0.92 ? 1 : 0;
       ovr = Math.min(maxGrowthOvr, ovr + gain);
     } else if (a <= 26) {
-      if (eff < 0.3 && ovr < maxGrowthOvr) ovr += 1;
+      if (eff < 0.35 && ovr < maxGrowthOvr) ovr += 1;
     } else if (a >= 32) {
-      const drop = a >= 37 ? 3 : a >= 34 ? 2 : 1;
+      const drop = a >= 37 ? 3 : a >= 35 ? 2 : 1;
       ovr = Math.max(52, ovr - drop);
     }
   }
@@ -273,7 +272,7 @@ function makeRegenPlayer(
  * Deterministically ages, grows, declines, retires, and replaces AI players across ALL_CLUBS
  * for the given career season (Season 1 = 2027).
  * Applies automatically to both new and in-progress saves on load/season advance.
- * Young players have varied potential tiers & growth speeds to prevent OVR inflation,
+ * Young players have varied potential tiers & growth speeds to keep club OVRs balanced,
  * and retiring veterans are replaced by academy regens with zero localStorage bloat.
  */
 export function applyWorldPlayerAgingForSeason(season: number): void {
@@ -312,7 +311,7 @@ export function applyWorldPlayerAgingForSeason(season: number): void {
 
       const pSeed = `${club.id}|${bp.name}`;
       const maxGrowthOvr = rollPotentialCap(pSeed, bp.ovr, baseAge, base.ovr);
-      const growthPace = 0.6 + hash01(`${pSeed}|pace`) * 0.55;
+      const growthPace = 0.78 + hash01(`${pSeed}|pace`) * 0.48;
 
       for (let y = 1; y <= yearsElapsed; y++) {
         const age = baseAge + y;
@@ -327,18 +326,16 @@ export function applyWorldPlayerAgingForSeason(season: number): void {
 
         const eff = r / growthPace;
         if (age <= 20) {
-          const gain = eff < 0.28 ? 3 : eff < 0.72 ? 2 : eff < 1.15 ? 1 : 0;
-          if (gain > 0) {
-            ovr = Math.min(maxGrowthOvr, ovr + gain);
-            pace = clampStat(pace + gain);
-            shooting = clampStat(shooting + gain);
-            passing = clampStat(passing + gain);
-            dribbling = clampStat(dribbling + gain);
-            defending = clampStat(defending + Math.max(0, gain - 1));
-            physicality = clampStat(physicality + gain);
-          }
+          const gain = eff < 0.35 ? 3 : eff < 0.8 ? 2 : 1;
+          ovr = Math.min(maxGrowthOvr, ovr + gain);
+          pace = clampStat(pace + gain);
+          shooting = clampStat(shooting + gain);
+          passing = clampStat(passing + gain);
+          dribbling = clampStat(dribbling + gain);
+          defending = clampStat(defending + Math.max(0, gain - 1));
+          physicality = clampStat(physicality + gain);
         } else if (age <= 23) {
-          const gain = eff < 0.35 ? 2 : eff < 0.85 ? 1 : 0;
+          const gain = eff < 0.45 ? 2 : eff < 0.92 ? 1 : 0;
           if (gain > 0) {
             ovr = Math.min(maxGrowthOvr, ovr + gain);
             pace = clampStat(pace + gain);
@@ -349,21 +346,21 @@ export function applyWorldPlayerAgingForSeason(season: number): void {
             physicality = clampStat(physicality + gain);
           }
         } else if (age <= 26) {
-          if (eff < 0.28 && ovr < maxGrowthOvr) {
+          if (eff < 0.35 && ovr < maxGrowthOvr) {
             ovr += 1;
             shooting = clampStat(shooting + 1);
             passing = clampStat(passing + 1);
             dribbling = clampStat(dribbling + 1);
           }
         } else if (age >= 32) {
-          const drop = age >= 37 ? 3 : age >= 34 ? 2 : 1;
+          const drop = age >= 37 ? 3 : age >= 35 ? 2 : 1;
           ovr = Math.max(48, ovr - drop);
-          pace = clampStat(pace - drop - (age >= 34 ? 1 : 0), 40);
+          pace = clampStat(pace - drop - (age >= 35 ? 1 : 0), 40);
           physicality = clampStat(physicality - drop, 40);
           dribbling = clampStat(dribbling - Math.max(0, drop - 1), 42);
-          passing = clampStat(passing - (age >= 35 ? 1 : 0), 44);
+          passing = clampStat(passing - (age >= 36 ? 1 : 0), 44);
           shooting = clampStat(shooting - (age >= 36 ? 1 : 0), 44);
-          defending = clampStat(defending - (age >= 34 ? 1 : 0), 40);
+          defending = clampStat(defending - (age >= 35 ? 1 : 0), 40);
         }
       }
 
