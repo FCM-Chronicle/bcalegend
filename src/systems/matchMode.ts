@@ -2830,18 +2830,24 @@ export class MatchModeSystem {
   }
 
   /**
-   * Fair skill-move reaction: only fools defenders when timed at real dribbling distance (1.8m–4.8m)!
-   * Performing a skill right into a defender's chest (< 1.8m) will NOT auto-stun them — they can still steal the ball!
+   * Responsive skill-move reaction: shakes off both approaching (1.8m–5.2m) AND chasing/pressing
+   * defenders right on the user's heels (< 1.8m) so Ronaldo chop / cutbacks / feints work cleanly.
    */
   notifyUserSkillMove(playerX: number, playerZ: number): number {
-    this.userPossessGrace = Math.max(this.userPossessGrace, 0.16);
+    this.userPossessGrace = Math.max(this.userPossessGrace, 0.42);
     let fooled = 0;
     for (const opp of this.awayAI) {
       if (opp.slot.role === 'GK' || opp.isStunned) continue;
-      const dist = Math.hypot(opp.pos.x - playerX, opp.pos.z - playerZ);
-      // Real feint sweet-spot: enough room to sell the fake (1.8m–4.8m)!
-      if (dist >= 1.8 && dist <= 4.8) {
-        opp.stun(0.85);
+      const dx = opp.pos.x - playerX;
+      const dz = opp.pos.z - playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 5.2) {
+        if (dist < 2.2 && dist > 0.01) {
+          // Physically create separation when chopping/cutting past a tightly-marking defender
+          opp.pos.x += (dx / dist) * 0.9;
+          opp.pos.z += (dz / dist) * 0.9;
+        }
+        opp.stun(dist < 2.2 ? 1.05 : 0.9);
         fooled += 1;
       }
     }
@@ -4380,20 +4386,20 @@ export class MatchModeSystem {
             : ball.pos.z > 12
               ? -0.22 // safe build-up half
               : 0;
-      const shieldBonus = player.isShielding ? -0.34 : 0;
+      const shieldBonus = player.isShielding ? -0.46 : 0;
       const tackleReach = Math.max(
         0.35,
         Math.min(1.04, 0.72 + zoneReachBonus - dribbleShield + fatigueBonusReach + awayPressBonus + shieldBonus - (player.isSprinting ? 0.04 : 0))
       );
-      // Physical shoulder bump while shielding against pressing defender!
-      if (player.isShielding && this.shieldBumpCooldown <= 0 && closestAwayThreat && closestAwayThreatDist < 1.75) {
+      // Physical shoulder bump while shielding against pressing/chasing defender!
+      if (player.isShielding && this.shieldBumpCooldown <= 0 && closestAwayThreat && closestAwayThreatDist < 2.05) {
         const bx = closestAwayThreat.pos.x - player.pos.x;
         const bz = closestAwayThreat.pos.z - player.pos.z;
         const bl = Math.hypot(bx, bz) || 1;
-        closestAwayThreat.pos.x += (bx / bl) * 0.85;
-        closestAwayThreat.pos.z += (bz / bl) * 0.85;
-        closestAwayThreat.stun(0.45);
-        this.shieldBumpCooldown = 0.72;
+        closestAwayThreat.pos.x += (bx / bl) * 1.3;
+        closestAwayThreat.pos.z += (bz / bl) * 1.3;
+        closestAwayThreat.stun(0.8);
+        this.shieldBumpCooldown = 0.6;
         out.bodyBump = true;
       }
       if (

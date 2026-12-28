@@ -155,6 +155,33 @@ export class TrainingGame {
   private profile: PlayerProfile = loadProfile();
   private career: CareerState = loadCareerState(this.profile.clubId);
   private lastMatchSummary: HudSnapshot['lastMatchSummary'] = null;
+  private pkShootoutHandler:
+    | ((req: {
+        title: string;
+        homeName: string;
+        awayName: string;
+        homeScore: number;
+        awayScore: number;
+        homeColor: string;
+        awayColor: string;
+        onComplete: (userWon: boolean, userPk: number, oppPk: number) => void;
+      }) => void)
+    | null = null;
+
+  setPkShootoutHandler(
+    handler: (req: {
+      title: string;
+      homeName: string;
+      awayName: string;
+      homeScore: number;
+      awayScore: number;
+      homeColor: string;
+      awayColor: string;
+      onComplete: (userWon: boolean, userPk: number, oppPk: number) => void;
+    }) => void
+  ): void {
+    this.pkShootoutHandler = handler;
+  }
   private elapsedDrillSec = 0;
   private goalsInSet = 0;
   private conesPassed = 0;
@@ -2817,93 +2844,148 @@ export class TrainingGame {
         }
         if (this.activeUclFixtureId && this.career.ucl) {
           const ucl = this.career.ucl;
-          const fix = ucl.fixtures.find((f) => f.id === this.activeUclFixtureId);
+          const uclFixId = this.activeUclFixtureId;
+          const fix = ucl.fixtures.find((f) => f.id === uclFixId);
           const isUserAway = Boolean(fix && fix.awayId === ucl.userClubId);
           // `this.match` always puts the user club as homeClub/homeScore, so swap when UCL fixture lists user as away!
           const fixHomeGoals = isUserAway ? this.match.awayScore : this.match.homeScore;
           const fixAwayGoals = isUserAway ? this.match.homeScore : this.match.awayScore;
-          const uclRes = recordUserUclMatchResult(
-            ucl,
-            this.activeUclFixtureId,
-            fixHomeGoals,
-            fixAwayGoals,
-            this.match.userGoals,
-            this.match.userAssists
-          );
-          const wonTrophy = awardUclTrophyIfChampion(this.career);
-          saveCareerState(this.career);
-          const phaseLabel = getUclPhaseLabel(ucl.phase, ucl.leagueRound);
-          this.activeUclFixtureId = null;
-          const uclXp =
-            this.match.homeScore > this.match.awayScore
-              ? 85
-              : this.match.homeScore === this.match.awayScore
-                ? 48
-                : 24;
-          this.lastMatchSummary = {
-            homeName: this.match.homeClub.displayName,
-            awayName: this.match.awayClub.displayName,
-            homeScore: this.match.homeScore,
-            awayScore: this.match.awayScore,
-            userGoals: this.match.userGoals,
-            rating: this.match.matchRating,
-            spEarned: wonTrophy ? 2 : 0,
-            isLeague: false,
-            rank: ucl.userRank ?? 0,
-            seasonEnded: ucl.completed,
-            wonTitle: wonTrophy,
-            leagueName: `UEFA 챔스 · ${phaseLabel}${uclRes.penalties ? ' (PK)' : ''}`,
-          };
-          this.lastGoal = {
-            shotSpeedKmh: this.lastShotSpeedKmh,
-            shotDistanceM: 0,
-            elapsedSec: this.match.durationSec,
-            conesPassed: this.match.homeScore,
-            totalCones: this.match.awayScore,
-            conesKnocked: 0,
-            targetHit: null,
-            xpEarned: uclXp,
-            isCleanRun: this.match.homeScore > this.match.awayScore,
-          };
-          this.leveledUp = this.grantXp(uclXp, 0, false);
-          this.phase = 'complete';
-          this.audio.stopCrowdAmbience();
-          this.input.setLookEnabled(false);
-          this.showToast(
-            wonTrophy
-              ? '🏆 UEFA 챔피언스리그 우승! (+€500K, +2 SP)'
-              : ucl.phase === 'eliminated'
-                ? '챔피언스리그 탈락...'
-                : `챔스 경기 종료 → ${phaseLabel}`,
-            wonTrophy ? 'good' : ucl.phase === 'eliminated' ? 'warn' : 'info',
-            3.2
-          );
-          if (wonTrophy) {
-            const club = getClubById(this.career.clubId);
-            this.playCutsceneSequence(
-              [
-                {
-                  kind: 'title',
-                  kicker: 'UEFA CHAMPIONS LEAGUE WINNER',
-                  title: 'UEFA 챔피언스리그 우승',
-                  subtitle: `${club.displayName} · S${ucl.season} 유럽 정상 등극 · 대회 ${ucl.userGoals}골 ${ucl.userAssists}도움`,
-                  badge: `S${ucl.season} · UCL CHAMPION`,
-                  clubJerseyHex: this.cssHexToNum(club.kit.jersey, 0x0b53c1),
-                  clubShortsHex: this.cssHexToNum(club.kit.shorts, 0xf4f7f2),
-                  clubSockHex: this.cssHexToNum(club.kit.sock, 0x0b53c1),
-                  clubColorCss: club.kit.jersey,
-                  accentHex: 0xffd147,
-                  accentCss: '#ffd147',
-                  league: club.league,
-                  userName: this.profile.name,
-                  bootHex: this.profile.bootColor,
-                  durationSec: 8.0,
-                },
-              ],
-              'elite'
+          const userHomeScore = this.match.homeScore;
+          const userAwayScore = this.match.awayScore;
+          const userClubName = this.match.homeClub.displayName;
+          const oppClubName = this.match.awayClub.displayName;
+          const userColor = this.match.homeClub.kit.jersey;
+          const oppColor = this.match.awayClub.kit.jersey;
+          const matchUserGoals = this.match.userGoals;
+          const matchUserAssists = this.match.userAssists;
+          const matchRating = this.match.matchRating;
+          const matchDurationSec = this.match.durationSec;
+
+          const finalizeUclMatch = (pkResult?: {
+            winnerId: string;
+            homePk: number;
+            awayPk: number;
+            userPk: number;
+            oppPk: number;
+            userWon: boolean;
+          }) => {
+            const uclRes = recordUserUclMatchResult(
+              ucl,
+              uclFixId,
+              fixHomeGoals,
+              fixAwayGoals,
+              matchUserGoals,
+              matchUserAssists,
+              pkResult
+                ? { winnerId: pkResult.winnerId, homePk: pkResult.homePk, awayPk: pkResult.awayPk }
+                : undefined
             );
+            const wonTrophy = awardUclTrophyIfChampion(this.career);
+            saveCareerState(this.career);
+            const phaseLabel = getUclPhaseLabel(ucl.phase, ucl.leagueRound);
+            this.activeUclFixtureId = null;
+            const userWon = pkResult ? pkResult.userWon : userHomeScore > userAwayScore;
+            const uclXp = userWon ? 85 : userHomeScore === userAwayScore ? 48 : 24;
+            const pkLabel = pkResult
+              ? ` (PK ${pkResult.userPk}:${pkResult.oppPk})`
+              : uclRes.penalties
+                ? ' (PK)'
+                : '';
+            this.lastMatchSummary = {
+              homeName: userClubName,
+              awayName: oppClubName,
+              homeScore: userHomeScore,
+              awayScore: userAwayScore,
+              userGoals: matchUserGoals,
+              rating: matchRating,
+              spEarned: wonTrophy ? 2 : 0,
+              isLeague: false,
+              rank: ucl.userRank ?? 0,
+              seasonEnded: ucl.completed,
+              wonTitle: wonTrophy,
+              leagueName: `UEFA 챔스 · ${phaseLabel}${pkLabel}`,
+            };
+            this.lastGoal = {
+              shotSpeedKmh: this.lastShotSpeedKmh,
+              shotDistanceM: 0,
+              elapsedSec: matchDurationSec,
+              conesPassed: userHomeScore,
+              totalCones: userAwayScore,
+              conesKnocked: 0,
+              targetHit: null,
+              xpEarned: uclXp,
+              isCleanRun: userWon,
+            };
+            this.leveledUp = this.grantXp(uclXp, 0, false);
+            this.phase = 'complete';
+            this.audio.stopCrowdAmbience();
+            this.input.setLookEnabled(false);
+            this.showToast(
+              wonTrophy
+                ? '🏆 UEFA 챔피언스리그 우승! (+€500K, +2 SP)'
+                : ucl.phase === 'eliminated'
+                  ? `챔피언스리그 탈락...${pkLabel}`
+                  : `챔스 경기 종료 → ${phaseLabel}${pkLabel}`,
+              wonTrophy ? 'good' : ucl.phase === 'eliminated' ? 'warn' : 'info',
+              3.2
+            );
+            if (wonTrophy) {
+              const club = getClubById(this.career.clubId);
+              this.playCutsceneSequence(
+                [
+                  {
+                    kind: 'title',
+                    kicker: 'UEFA CHAMPIONS LEAGUE WINNER',
+                    title: 'UEFA 챔피언스리그 우승',
+                    subtitle: `${club.displayName} · S${ucl.season} 유럽 정상 등극 · 대회 ${ucl.userGoals}골 ${ucl.userAssists}도움`,
+                    badge: `S${ucl.season} · UCL CHAMPION`,
+                    clubJerseyHex: this.cssHexToNum(club.kit.jersey, 0x0b53c1),
+                    clubShortsHex: this.cssHexToNum(club.kit.shorts, 0xf4f7f2),
+                    clubSockHex: this.cssHexToNum(club.kit.sock, 0x0b53c1),
+                    clubColorCss: club.kit.jersey,
+                    accentHex: 0xffd147,
+                    accentCss: '#ffd147',
+                    league: club.league,
+                    userName: this.profile.name,
+                    bootHex: this.profile.bootColor,
+                    durationSec: 8.0,
+                  },
+                ],
+                'elite'
+              );
+            }
+            this.emitHud();
+          };
+
+          const isKnockoutDraw = Boolean(fix && fix.phase !== 'league' && fixHomeGoals === fixAwayGoals);
+          if (isKnockoutDraw && this.pkShootoutHandler) {
+            const koLabel = getUclPhaseLabel(fix!.phase, fix!.round);
+            this.audio.stopCrowdAmbience();
+            this.input.setLookEnabled(false);
+            this.activeUclFixtureId = null;
+            this.pkShootoutHandler({
+              title: `UEFA 챔스 ${koLabel} 승부차기`,
+              homeName: userClubName,
+              awayName: oppClubName,
+              homeScore: userHomeScore,
+              awayScore: userAwayScore,
+              homeColor: userColor,
+              awayColor: oppColor,
+              onComplete: (userWon, userPk, oppPk) => {
+                const winnerId = userWon
+                  ? ucl.userClubId
+                  : isUserAway
+                    ? fix!.homeId
+                    : fix!.awayId;
+                const homePk = isUserAway ? oppPk : userPk;
+                const awayPk = isUserAway ? userPk : oppPk;
+                finalizeUclMatch({ winnerId, homePk, awayPk, userPk, oppPk, userWon });
+              },
+            });
+            return;
           }
-          this.emitHud();
+
+          finalizeUclMatch();
           return;
         }
         const hadRecoveryBuff = Boolean(this.career.recoveryBuffActive);
