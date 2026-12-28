@@ -359,8 +359,9 @@ export function recordUserUclMatchResult(
   homeGoals: number,
   awayGoals: number,
   userGoals = 0,
-  userAssists = 0
-): { advancedPhase: UclPhase; penalties?: boolean; won?: boolean } {
+  userAssists = 0,
+  pkResult?: { winnerId: string; homePk: number; awayPk: number }
+): { advancedPhase: UclPhase; penalties?: boolean; won?: boolean; homePk?: number; awayPk?: number } {
   const target = ucl.fixtures.find((f) => f.id === fixtureId);
   if (!target || target.played) {
     return { advancedPhase: ucl.phase };
@@ -384,10 +385,14 @@ export function recordUserUclMatchResult(
     else if (awayGoals > homeGoals) winnerId = target.awayId;
     else {
       penalties = true;
-      const homeOvr = getClubById(target.homeId).ovr;
-      const awayOvr = getClubById(target.awayId).ovr;
-      const homeProb = 0.5 + Math.max(-0.08, Math.min(0.08, (homeOvr - awayOvr) * 0.01));
-      winnerId = Math.random() < homeProb ? target.homeId : target.awayId;
+      if (pkResult) {
+        winnerId = pkResult.winnerId;
+      } else {
+        const homeOvr = getClubById(target.homeId).ovr;
+        const awayOvr = getClubById(target.awayId).ovr;
+        const homeProb = 0.5 + Math.max(-0.08, Math.min(0.08, (homeOvr - awayOvr) * 0.01));
+        winnerId = Math.random() < homeProb ? target.homeId : target.awayId;
+      }
     }
     target.winnerId = winnerId;
     target.penalties = penalties;
@@ -487,5 +492,7 @@ export function recordUserUclMatchResult(
     advancedPhase: ucl.phase,
     penalties,
     won: result === 'W',
+    homePk: pkResult?.homePk,
+    awayPk: pkResult?.awayPk,
   };
 }

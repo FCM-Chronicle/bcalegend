@@ -2102,6 +2102,194 @@ export class GameHud {
     }
   }
 
+  /** Interactive kick-by-kick penalty shootout (best-of-5 + sudden death) for knockout draws. */
+  playPkShootout(req: {
+    title: string;
+    homeName: string;
+    awayName: string;
+    homeScore: number;
+    awayScore: number;
+    homeColor: string;
+    awayColor: string;
+    onComplete: (userWon: boolean, userPk: number, oppPk: number) => void;
+  }): void {
+    document.getElementById('pk-overlay')?.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'pk-overlay';
+    overlay.className = 'pk-overlay';
+
+    const userHistory: boolean[] = [];
+    const oppHistory: boolean[] = [];
+    let userPk = 0;
+    let oppPk = 0;
+    let turn: 'user' | 'opp' = 'user';
+    let round = 1;
+    let locked = false;
+    let decided = false;
+    let userWon = false;
+    let statusMsg = '1번 키커 · 찰 방향을 선택하세요!';
+    let lastOutcome = '';
+    let lastKind: 'goal' | 'miss' | '' = '';
+
+    const checkDecided = (): boolean => {
+      const userTaken = userHistory.length;
+      const oppTaken = oppHistory.length;
+      if (userTaken <= 5 && oppTaken <= 5) {
+        const userLeft = 5 - userTaken;
+        const oppLeft = 5 - oppTaken;
+        if (userPk > oppPk + oppLeft) {
+          userWon = true;
+          return true;
+        }
+        if (oppPk > userPk + userLeft) {
+          userWon = false;
+          return true;
+        }
+        return false;
+      }
+      if (userTaken === oppTaken && userPk !== oppPk) {
+        userWon = userPk > oppPk;
+        return true;
+      }
+      return false;
+    };
+
+    const renderDots = (history: boolean[], totalSlots: number) => {
+      const cells: string[] = [];
+      for (let i = 0; i < totalSlots; i++) {
+        if (i < history.length) {
+          cells.push(
+            `<span class="pk-dot ${history[i] ? 'goal' : 'miss'}">${history[i] ? '●' : '✕'}</span>`
+          );
+        } else {
+          cells.push('<span class="pk-dot">○</span>');
+        }
+      }
+      return cells.join('');
+    };
+
+    const dirLabel = (d: 0 | 1 | 2) => (d === 0 ? '왼쪽' : d === 1 ? '가운데' : '오른쪽');
+
+    const render = () => {
+      const totalSlots = Math.max(5, userHistory.length, oppHistory.length);
+      const phaseTag = round > 5 ? `서든데스 ${round}R` : `${round}라운드`;
+      overlay.innerHTML = `
+        <div class="pk-card">
+          <div class="pk-kicker">${this.escapeHtml(req.title)} · ${phaseTag}</div>
+          <div class="pk-scoreboard">
+            <div class="pk-team">
+              <span class="kit-dot lg" style="background:${req.homeColor}"></span>
+              <strong>${this.escapeHtml(req.homeName)}</strong>
+            </div>
+            <div class="pk-score-col">
+              <div class="pk-main-score">${req.homeScore} : ${req.awayScore}</div>
+              <div class="pk-sub-score">PK ${userPk} : ${oppPk}</div>
+            </div>
+            <div class="pk-team right">
+              <strong>${this.escapeHtml(req.awayName)}</strong>
+              <span class="kit-dot lg" style="background:${req.awayColor}"></span>
+            </div>
+          </div>
+          <div class="pk-dots-grid">
+            <div class="pk-dots-row"><span class="pk-dots-name">${this.escapeHtml(req.homeName)}</span><div class="pk-dots">${renderDots(userHistory, totalSlots)}</div></div>
+            <div class="pk-dots-row"><span class="pk-dots-name">${this.escapeHtml(req.awayName)}</span><div class="pk-dots">${renderDots(oppHistory, totalSlots)}</div></div>
+          </div>
+          <div class="pk-status ${lastKind}">${statusMsg}${lastOutcome ? `<div class="pk-outcome">${lastOutcome}</div>` : ''}</div>
+          ${
+            decided
+              ? `<div class="pk-done-wrap">
+                  <div class="pk-final-title ${userWon ? 'win' : 'lose'}">${userWon ? '승부차기 승리!' : '승부차기 패배'}</div>
+                  <button type="button" class="btn-primary pk-finish-btn">결과 확인</button>
+                </div>`
+              : `<div class="pk-goal-frame ${turn === 'user' ? 'attack' : 'defend'}">
+                  <div class="pk-goal-label">${turn === 'user' ? '내 팀 슈팅 · 방향 선택' : '상대 슈팅 · GK 다이빙 방향'}</div>
+                  <div class="pk-dir-row">
+                    <button type="button" class="pk-dir-btn" data-dir="0" ${locked ? 'disabled' : ''}>${turn === 'user' ? '⬅ 왼쪽 슛' : '⬅ 왼쪽 다이빙'}</button>
+                    <button type="button" class="pk-dir-btn" data-dir="1" ${locked ? 'disabled' : ''}>${turn === 'user' ? '⬆ 가운데 슛' : '⬆ 정면 대기'}</button>
+                    <button type="button" class="pk-dir-btn" data-dir="2" ${locked ? 'disabled' : ''}>${turn === 'user' ? '오른쪽 슛 ➡' : '오른쪽 다이빙 ➡'}</button>
+                  </div>
+                </div>`
+          }
+        </div>
+      `;
+
+      if (decided) {
+        overlay.querySelector('.pk-finish-btn')?.addEventListener('click', () => {
+          overlay.remove();
+          req.onComplete(userWon, userPk, oppPk);
+        });
+      } else {
+        overlay.querySelectorAll<HTMLButtonElement>('.pk-dir-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            if (locked || decided) return;
+            const choice = Number(btn.dataset.dir) as 0 | 1 | 2;
+            handleKick(choice);
+          });
+        });
+      }
+    };
+
+    const handleKick = (choice: 0 | 1 | 2) => {
+      locked = true;
+      const aiChoice = Math.floor(Math.random() * 3) as 0 | 1 | 2;
+
+      if (turn === 'user') {
+        const missedWide = Math.random() < 0.08;
+        const saved = !missedWide && choice === aiChoice && Math.random() < 0.72;
+        const scored = !missedWide && !saved;
+        userHistory.push(scored);
+        if (scored) userPk += 1;
+        lastKind = scored ? 'goal' : 'miss';
+        lastOutcome = scored
+          ? `GOAL! (${dirLabel(choice)} 구석 성공)`
+          : saved
+            ? `선방! (GK가 ${dirLabel(aiChoice)} 예측)`
+            : '실축! (골대 빗나감)';
+        statusMsg = `${req.homeName} ${round}번 키커 결과`;
+      } else {
+        const missedWide = Math.random() < 0.1;
+        const saved = !missedWide && choice === aiChoice && Math.random() < 0.76;
+        const scored = !missedWide && !saved;
+        oppHistory.push(scored);
+        if (scored) oppPk += 1;
+        lastKind = scored ? 'miss' : 'goal';
+        lastOutcome = scored
+          ? `상대 골 (${dirLabel(aiChoice)} 킥 성공)`
+          : saved
+            ? `슈퍼 세이브! (${dirLabel(choice)} 완벽 예측)`
+            : '상대 실축!';
+        statusMsg = `${req.awayName} ${round}번 키커 결과`;
+      }
+
+      render();
+
+      window.setTimeout(() => {
+        if (checkDecided()) {
+          decided = true;
+          locked = false;
+          statusMsg = `최종 PK 스코어 ${userPk} : ${oppPk}`;
+          render();
+          return;
+        }
+        if (turn === 'user') {
+          turn = 'opp';
+          statusMsg = `${req.awayName} ${round}번 키커 · 막을 방향을 선택하세요!`;
+        } else {
+          turn = 'user';
+          round += 1;
+          statusMsg = `${req.homeName} ${round}번 키커 · 찰 방향을 선택하세요!`;
+        }
+        lastOutcome = '';
+        lastKind = '';
+        locked = false;
+        render();
+      }, 920);
+    };
+
+    document.body.appendChild(overlay);
+    render();
+  }
+
   private setHubTab(tab: typeof this.activeHubTab): void {
     this.activeHubTab = tab;
     this.root.querySelectorAll<HTMLButtonElement>('.hub-tab').forEach((btn) => {

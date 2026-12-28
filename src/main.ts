@@ -89,6 +89,7 @@ function bootstrap(): void {
   });
 
   // Sync initial menu career stats immediately after HUD mounts
+  game.setPkShootoutHandler((req) => hud!.playPkShootout(req));
   game.emitInitialHud();
 
   // Expose minimal debug handle for automated inspection (safe read/trigger)

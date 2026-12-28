@@ -1519,22 +1519,22 @@ export class MatchAIPlayer {
         const defLine = oppDefZ[0] ?? attackDir * 34;
         const effectiveLine =
           attackDir === -1 ? Math.min(defLine, ball.pos.z) : Math.max(defLine, ball.pos.z);
-        const desiredZ = ball.pos.z + attackDir * 28;
-        // Play right on the defender's shoulder and actively burst in behind instead of stopping!
+        const desiredZ = ball.pos.z + attackDir * 30;
+        // Stretch high ahead of the ball and actively attack the space behind the back line
         const targetRunZ =
           attackDir === -1
-            ? Math.max(effectiveLine - 0.15, Math.max(-49.0, desiredZ))
-            : Math.min(effectiveLine + 0.15, Math.min(49.0, desiredZ));
+            ? Math.max(effectiveLine - 0.8, Math.max(-49.5, desiredZ))
+            : Math.min(effectiveLine + 0.8, Math.min(49.5, desiredZ));
         shiftZ = targetRunZ - this.slot.z;
-        widthScale = 0.86;
+        widthScale = 0.88;
       } else if (this.slot.role === 'MF') {
-        // Midfielders crash aggressively into the box & half-spaces for attacking overload!
-        const mfRunZ = ball.pos.z + attackDir * 25;
-        shiftZ = Math.max(-47, Math.min(47, mfRunZ)) - this.slot.z;
-        widthScale = 0.78;
+        // Midfielders push ahead of the ball into half-spaces & box lanes so runners are always visible!
+        const mfRunZ = ball.pos.z + attackDir * 27;
+        shiftZ = Math.max(-47.5, Math.min(47.5, mfRunZ)) - this.slot.z;
+        widthScale = 0.82;
       } else if (Math.abs(this.slot.x) > 16) {
         // Fullbacks overlap aggressively down the touchlines!
-        shiftZ = ball.pos.z * 0.76 + attackDir * 20;
+        shiftZ = ball.pos.z * 0.78 + attackDir * 22;
         widthScale = 0.98;
       } else {
         // CBs push higher to sustain attacking pressure
